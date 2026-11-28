@@ -314,7 +314,7 @@ enum class OpsTab(
     DISPATCHED("Dispatched", Icons.Filled.LocalShipping, Icons.Outlined.LocalShipping, "nav_dispatched"),
     RECOVERY("Recovery", Icons.Filled.Factory, Icons.Outlined.Factory, "nav_recovery"),
     REPORTS("Reports", Icons.Filled.Assessment, Icons.Outlined.Assessment, "nav_reports"),
-    AI_OPS("AI Ops", Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_ai_ops"),
+    AI_OPS("10K Agri bot", Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_ai_ops"),
     HISTORY("History", Icons.Filled.History, Icons.Outlined.History, "nav_history"),
     FINISHED_GOODS("Finished Goods", Icons.Filled.Inventory2, Icons.Outlined.Inventory2, "nav_finished_goods"),
     MACRO_INVENTORY("Macro Inv", Icons.Filled.Grain, Icons.Outlined.Grain, "nav_macro_inventory"),
@@ -326,6 +326,7 @@ enum class OpsTab(
 
     fun bottomNavLabel(): String = when (this) {
         DISPATCHED -> "Dispatch"
+        AI_OPS -> "Agri bot"
         FINISHED_GOODS -> "Finished"
         MACRO_INVENTORY -> "Macro"
         MICRO_INVENTORY -> "Micro"
@@ -342,7 +343,7 @@ enum class OpsTab(
         DISPATCHED -> "Delivery records & dispatches"
         RECOVERY -> "Production output & recovery yield"
         REPORTS -> "Period reports, backups & file exports"
-        AI_OPS -> "Smart assistant & plant analysis"
+        AI_OPS -> "10K Agri bot • Smart assistant & plant analysis"
         HISTORY -> "Timeline of your actions & plant updates"
         FINISHED_GOODS -> "Finished feed bags inventory, cover & production needs"
         MACRO_INVENTORY -> "Macro materials stock (grains, soya, meals, molasses)"
@@ -1995,6 +1996,9 @@ fun MainOpsShell(
                                 )
 
                                 OpsTab.AI_OPS -> AiOpsScreen(
+                                    kpis = s.kpis,
+                                    urgentRawAlertsCount = s.rawMaterialProjections.count { it.status.name != "HEALTHY" },
+                                    activeReprocessCount = s.reprocessItems.count { !it.flaggedToInventory },
                                     insightState = aiInsightState,
                                     chatMessages = chatMessages,
                                     isChatSending = isChatSending,

@@ -6,9 +6,12 @@ import {
   HOSTED_WEB_URL,
   TOTAL_WORKSPACE_COLLECTIONS,
   WORKSPACE_ROLE_OPTIONS,
+  answerLocalAgriBotQuestion,
   availableDailyLogSections,
   availablePlantSections,
+  buildLocalAgriBotInsight,
   getWorkspaceSyncErrorSummary,
+  isAppCheckOrAuthError,
   readExplicitWorkspaceChoice,
   buildAiPlantContextSnapshot,
   buildBatchCreatePayload,
@@ -107,7 +110,7 @@ test("buildInviteEmailPayload and buildGmailWebComposeUrl include web portal inv
     workspaceOwnerId: "owner_1",
     inviteId: "inv_1"
   });
-  assert.match(payload.body, /https:\/\/gen-lang-client-0966719090\.web\.app\/\?action=team_invite/);
+  assert.match(payload.body, /https:\/\/ais-pre-6gcbgfqlp44sqjfuin6a7v-687226281361\.asia-southeast1\.run\.app\/\?action=team_invite/);
   const gmailUrl = buildGmailWebComposeUrl({
     to: "op@10kfeeds.ph",
     subject: payload.subject,
@@ -765,6 +768,144 @@ test("plant-scoped pending invite generator creates deterministic codes, links, 
 
   assert.equal(findMatchingInviteByCodeOrLink([storedInvite], "10K-SRQ-000000"), null);
 });
+
+test("10K Agri bot telemetry context, App Check detector, structured insight, and chat Q&A cover all plant modules", () => {
+  assert.equal(isAppCheckOrAuthError(new Error("[401] Firebase App Check token is invalid. (AI/fetch-error)")), true);
+  assert.equal(isAppCheckOrAuthError(new Error("Network timeout")), false);
+
+  const skus = [
+    {
+      productName: "Hog Starter Crumble",
+      section: "SAN ROQUE",
+      openingStockKg: 0,
+      standardBagWeightKg: 25,
+      safetyBufferPct: 20,
+      defaultRemarks: "MIXING/CONVEYOR"
+    },
+    {
+      productName: "Quail Layer Mash",
+      section: "LA UNION QUAIL FEEDS",
+      openingStockKg: 1500,
+      standardBagWeightKg: 25,
+      safetyBufferPct: 20,
+      defaultRemarks: "GRINDING"
+    }
+  ];
+  const batches = [
+    {
+      date: "2026-11-26",
+      section: "SAN ROQUE",
+      productName: "Hog Starter Crumble",
+      bagsProduced: 4,
+      expectedWeightKg: 100,
+      actualRecoveredKg: 96,
+      varianceKg: -4,
+      recoveryPct: 96.0,
+      remarks: "MIXING/CONVEYOR"
+    }
+  ];
+  const dispatches = [
+    {
+      id: "d1",
+      date: "2026-11-26",
+      drReference: "DR-501",
+      customer: "Farm Alpha",
+      sourcePlant: "SAN ROQUE",
+      productName: "Hog Starter Crumble",
+      bagsDispatched: 2,
+      totalWeightKg: 50,
+      dispatchStatus: "Held",
+      isHeld: true,
+      heldRemarks: "Waiting weighbridge clearance"
+    }
+  ];
+  const orders = [
+    {
+      id: "o1",
+      orderCode: "PO-888",
+      customer: "Bulacan Swine Co.",
+      productName: "Hog Starter Crumble",
+      orderedBags: 20,
+      bagWeightKg: 25,
+      totalWeightKg: 500,
+      dispatchedWeightKg: 0,
+      dueDate: "2026-11-27",
+      priority: true,
+      rushOrder: true,
+      status: "Open"
+    }
+  ];
+  const schedules = [
+    {
+      scheduledDate: "2026-11-27",
+      section: "SAN ROQUE",
+      productName: "Hog Starter Crumble",
+      targetBags: 10,
+      expectedWeightKg: 250,
+      lineRemarks: "MIXING/CONVEYOR",
+      priority: "Order-Driven",
+      status: "Scheduled",
+      linkedOrderCodes: ["PO-888"]
+    }
+  ];
+  const rawMaterials = [
+    {
+      id: "m_corn",
+      name: "Whole Yellow Corn/Balanok Corn",
+      category: "Grains & Energy",
+      currentStockKg: 100,
+      reorderThresholdKg: 500,
+      leadTimeDays: 3,
+      safetyDays: 2,
+      usageSharePct: 50
+    }
+  ];
+  const boms = [
+    {
+      productName: "Hog Starter Crumble",
+      lines: [{ materialId: "m_corn", materialName: "Whole Yellow Corn/Balanok Corn", inclusionPct: 50 }]
+    }
+  ];
+  const reprocessItems = [
+    {
+      productName: "Hog Starter Crumble",
+      section: "SAN ROQUE",
+      returnedBags: 3,
+      returnedWeightKg: 75,
+      status: "Pending Reprocess",
+      returnReason: "Torn sacks",
+      fastActionNeeded: true,
+      flaggedToInventory: false
+    }
+  ];
+
+  const summaries = computeSkuSummaries({ skus, batches, dispatches, orders, reprocessItems });
+  const kpis = computeKpis({ summaries, orders, dispatches, batches, rawMaterials, schedules });
+  const fullPayload = { kpis, summaries, batches, schedules, orders, dispatches, rawMaterials, boms, reprocessItems };
+
+  const snapshot = buildAiPlantContextSnapshot(fullPayload);
+  assert.match(snapshot, /Plant Sections Overview:/);
+  assert.match(snapshot, /SAN ROQUE:/);
+  assert.match(snapshot, /PO-888 \| Bulacan Swine Co\./);
+  assert.match(snapshot, /HELD DR DR-501/);
+  assert.match(snapshot, /REPROCESS Pending Reprocess: Hog Starter Crumble/);
+  assert.match(snapshot, /Whole Yellow Corn\/Balanok Corn/);
+
+  const insight = buildLocalAgriBotInsight(fullPayload);
+  assert.equal(insight.engineMode, "telemetry");
+  assert.ok(insight.stockoutAlerts.some((x) => x.includes("Hog Starter Crumble")));
+  assert.ok(insight.orderPriorityAlerts.some((x) => x.includes("[RUSH] PO-888")));
+  assert.ok(insight.recoveryWarnings.some((x) => x.includes("96.00%")));
+  assert.ok(insight.rawMaterialAlerts.some((x) => x.includes("Whole Yellow Corn")));
+  assert.ok(insight.shiftRecommendations.length >= 1);
+
+  assert.match(answerLocalAgriBotQuestion("Which SKUs will stock out first?", fullPayload), /Hog Starter Crumble/);
+  assert.match(answerLocalAgriBotQuestion("Which customer orders are at risk?", fullPayload), /PO-888/);
+  assert.match(answerLocalAgriBotQuestion("Summarize recovery losses < 98.5%", fullPayload), /96\.00%/);
+  assert.match(answerLocalAgriBotQuestion("Check raw material & BOM urgency", fullPayload), /Whole Yellow Corn/);
+  assert.match(answerLocalAgriBotQuestion("How is LA UNION QUAIL FEEDS doing?", fullPayload), /LA UNION QUAIL FEEDS Section Summary/);
+});
+
 
 
 

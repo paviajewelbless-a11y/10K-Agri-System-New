@@ -133,11 +133,11 @@ fun DesktopShortcutsDialog(
                     }
                 }
 
-                ShortcutRow("Alt + 1 .. 0", "Switch between Summary, Daily Log, Monitor, Orders, Schedule, Dispatched, Recovery, Reports, AI Ops & History")
+                ShortcutRow("Alt + 1 .. 0", "Switch between Summary, Daily Log, Monitor, Orders, Schedule, Dispatched, Recovery, Reports, 10K Agri bot & History")
                 HorizontalDivider()
                 ShortcutRow("Ctrl + Z", "Undo last plant action")
                 ShortcutRow("Ctrl + Y / Ctrl + Shift + Z", "Redo last plant action")
-                ShortcutRow("Enter (AI Ops Chat)", "Send prompt (Shift + Enter for new line)")
+                ShortcutRow("Enter (10K Agri bot Chat)", "Send prompt (Shift + Enter for new line)")
                 ShortcutRow("F1 or Ctrl + /", "Open this Keyboard Shortcuts guide")
                 HorizontalDivider()
                 Text(

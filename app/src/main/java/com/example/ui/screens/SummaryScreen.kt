@@ -1815,7 +1815,7 @@ fun SummaryScreen(
                             ) {
                                 QuickJumpPill("Daily Log", Icons.Filled.Today, "summary_jump_daily_log") { onNavigateToTab(OpsTab.DAILY_LOG) }
                                 QuickJumpPill("Reports", Icons.Filled.Assessment, "summary_jump_reports") { onNavigateToTab(OpsTab.REPORTS) }
-                                QuickJumpPill("AI Ops", Icons.Filled.AutoAwesome, "summary_jump_ai") { onNavigateToTab(OpsTab.AI_OPS) }
+                                QuickJumpPill("10K Agri bot", Icons.Filled.AutoAwesome, "summary_jump_ai") { onNavigateToTab(OpsTab.AI_OPS) }
                                 QuickJumpPill("History", Icons.Filled.History, "summary_jump_history") { onNavigateToTab(OpsTab.HISTORY) }
                                 QuickJumpPill("Team", Icons.Filled.Group, "summary_jump_team") { onNavigateToTab(OpsTab.TEAM) }
                             }

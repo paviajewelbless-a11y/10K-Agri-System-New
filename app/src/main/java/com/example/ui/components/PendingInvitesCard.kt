@@ -1,9 +1,15 @@
 package com.example.ui.components
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +33,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MailOutline
 import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Button
@@ -53,15 +60,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.example.domain.InviteQrCodeGenerator
 import com.example.domain.PLANT_SCOPE_ALL
 import com.example.domain.PLANT_SCOPE_OPTIONS
 import com.example.domain.PendingInvitePass
+import com.example.domain.buildAndroidInviteDeepLink
 import com.example.domain.buildPendingInviteShareText
 import com.example.domain.buildPlantWorkspaceInviteLink
 import com.example.domain.buildWorkspaceInviteCode
@@ -110,7 +124,48 @@ fun JoinWorkspaceByCodeCard(
     onSwitchToMatchedWorkspace: (WorkspaceInvite, String) -> Unit,
     onShowMessage: (String) -> Unit
 ) {
+    val context = LocalContext.current
     var codeInput by remember { mutableStateOf("") }
+    var showQrScanner by remember { mutableStateOf(false) }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            showQrScanner = true
+        } else {
+            onShowMessage("Camera permission is needed to scan an invite QR code. You can also paste the invite code or link above.")
+        }
+    }
+
+    val handleJoinWithInput: (String, Boolean) -> Unit = { rawValue, fromScan ->
+        val match = findMatchingInviteByCodeOrLink(allMyInvites, rawValue)
+        if (match == null) {
+            val pendingCount = allMyInvites.count {
+                it.resolvedStatus() == WorkspaceInviteStatus.PENDING
+            }
+            onShowMessage(
+                when {
+                    fromScan && pendingCount > 0 ->
+                        "QR code scanned. Tap Find & Accept or check Pending Invitations above for $signedInEmail."
+                    fromScan ->
+                        "Scanned QR code, but no workspace invite for $signedInEmail matched yet."
+                    pendingCount > 0 ->
+                        "No pending invite matched that code/link. Check the code or accept from Pending Invitations above."
+                    else ->
+                        "No workspace invite for $signedInEmail matched that code or link."
+                }
+            )
+        } else {
+            onClearPrefill()
+            codeInput = ""
+            if (match.invite.resolvedStatus() == WorkspaceInviteStatus.ACTIVE) {
+                onSwitchToMatchedWorkspace(match.invite, match.plantSection)
+            } else {
+                onAcceptMatchedInvite(match.invite, match.plantSection)
+            }
+        }
+    }
 
     LaunchedEffect(prefillCodeOrLink) {
         if (prefillCodeOrLink.isNotBlank()) {
@@ -140,12 +195,12 @@ fun JoinWorkspaceByCodeCard(
                     tint = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    text = "Join Shared Plant via Invite Link or Code",
+                    text = "Join Shared Plant via QR, Link, or Code",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                 )
             }
             Text(
-                text = "Paste an invite code (e.g. 10K-SRQ-...) or link shared by a plant admin for $signedInEmail.",
+                text = "Scan a plant admin's invite QR code with your camera, or paste an invite code (e.g. 10K-SRQ-...) or link for $signedInEmail.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -164,29 +219,7 @@ fun JoinWorkspaceByCodeCard(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
-                    onClick = {
-                        val match = findMatchingInviteByCodeOrLink(allMyInvites, codeInput)
-                        if (match == null) {
-                            val pendingCount = allMyInvites.count {
-                                it.resolvedStatus() == WorkspaceInviteStatus.PENDING
-                            }
-                            onShowMessage(
-                                if (pendingCount > 0) {
-                                    "No pending invite matched that code/link. Check the code or accept from Pending Invitations above."
-                                } else {
-                                    "No workspace invite for $signedInEmail matched that code or link."
-                                }
-                            )
-                        } else {
-                            onClearPrefill()
-                            codeInput = ""
-                            if (match.invite.resolvedStatus() == WorkspaceInviteStatus.ACTIVE) {
-                                onSwitchToMatchedWorkspace(match.invite, match.plantSection)
-                            } else {
-                                onAcceptMatchedInvite(match.invite, match.plantSection)
-                            }
-                        }
-                    },
+                    onClick = { handleJoinWithInput(codeInput, false) },
                     enabled = codeInput.isNotBlank(),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
@@ -196,6 +229,27 @@ fun JoinWorkspaceByCodeCard(
                     Icon(Icons.Filled.AddLink, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Find & Accept Invite")
+                }
+                OutlinedButton(
+                    onClick = {
+                        val hasCamera = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.CAMERA
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (hasCamera) {
+                            showQrScanner = true
+                        } else {
+                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("join_scan_qr_button")
+                ) {
+                    Icon(Icons.Filled.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Scan QR Code")
                 }
                 if (codeInput.isNotBlank()) {
                     TextButton(
@@ -210,6 +264,17 @@ fun JoinWorkspaceByCodeCard(
                 }
             }
         }
+    }
+
+    if (showQrScanner) {
+        InviteQrScannerDialog(
+            onQrScanned = { scannedValue ->
+                showQrScanner = false
+                codeInput = scannedValue
+                handleJoinWithInput(scannedValue, true)
+            },
+            onDismiss = { showQrScanner = false }
+        )
     }
 }
 
@@ -250,6 +315,7 @@ fun PendingInvitesSectionCard(
     var emailInput by remember { mutableStateOf("") }
     var nameInput by remember { mutableStateOf("") }
     var emailError by remember { mutableStateOf<String?>(null) }
+    var activeQrPass by remember { mutableStateOf<PendingInvitePass?>(null) }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -487,6 +553,9 @@ fun PendingInvitesSectionCard(
 
             // "Ready to Share" Generated Pass Card
             if (generatedPass != null) {
+                val readyQrBitmap = remember(generatedPass.inviteLink) {
+                    InviteQrCodeGenerator.renderInviteQrBitmap(generatedPass.inviteLink, sizePx = 360)
+                }
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
                     shape = RoundedCornerShape(12.dp),
@@ -534,20 +603,55 @@ fun PendingInvitesSectionCard(
                             }
                         }
 
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = generatedPass.inviteLink,
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(8.dp),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Surface(
+                                color = Color.White,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                                modifier = Modifier
+                                    .clickable { activeQrPass = generatedPass }
+                                    .testTag("ready_invite_qr_card")
+                            ) {
+                                Image(
+                                    bitmap = readyQrBitmap.asImageBitmap(),
+                                    contentDescription = "QR code for ${generatedPass.memberEmail} invitation link",
+                                    contentScale = ContentScale.Fit,
+                                    filterQuality = FilterQuality.None,
+                                    modifier = Modifier
+                                        .size(104.dp)
+                                        .padding(6.dp)
+                                        .testTag("ready_invite_qr_image")
+                                )
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = generatedPass.inviteLink,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(8.dp),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = "Tap QR to enlarge or share. Teammate can scan with phone camera or Team → Scan QR Code.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
                         }
 
                         FlowRow(
@@ -555,6 +659,18 @@ fun PendingInvitesSectionCard(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Button(
+                                onClick = { activeQrPass = generatedPass },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("show_ready_invite_qr_button")
+                            ) {
+                                Icon(Icons.Filled.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Show QR")
+                            }
+                            OutlinedButton(
                                 onClick = {
                                     val copied = copyReportTextToClipboard(
                                         context,
@@ -703,12 +819,25 @@ fun PendingInvitesSectionCard(
                                 code
                             )
                         },
+                        onShowQr = { pass -> activeQrPass = pass },
                         onChangeRole = { newRole -> onUpdateInviteRole(invite, newRole) },
                         onCancelInvite = { onRequestCancelInvite(invite) }
                     )
                 }
             }
         }
+    }
+
+    activeQrPass?.let { pass ->
+        InviteQrPassDialog(
+            workspaceName = pass.workspaceName,
+            role = pass.role,
+            memberEmail = pass.memberEmail,
+            inviteCode = pass.inviteCode,
+            inviteLink = pass.inviteLink,
+            onDismiss = { activeQrPass = null },
+            onShowMessage = onShowMessage
+        )
     }
 }
 
@@ -722,6 +851,7 @@ private fun PendingInviteRow(
     onCopyLink: (String) -> Unit,
     onShareInvite: (title: String, shareText: String) -> Unit,
     onEmailInvite: (plantSection: String, inviteCode: String) -> Unit,
+    onShowQr: (PendingInvitePass) -> Unit,
     onChangeRole: (WorkspaceRole) -> Unit,
     onCancelInvite: () -> Unit
 ) {
@@ -748,13 +878,24 @@ private fun PendingInviteRow(
             inviteCode = inviteCode
         )
     }
-    val shareText = remember(invite.workspaceName, invite.role, invite.memberEmail, inviteCode, inviteLink, plantScope) {
+    val androidDeepLink = remember(ownerId, invite.memberEmail, invite.role, invite.id, plantScope, inviteCode) {
+        buildAndroidInviteDeepLink(
+            workspaceOwnerId = ownerId,
+            recipientEmail = invite.memberEmail,
+            role = invite.resolvedRole(),
+            inviteId = invite.id,
+            plantSection = plantScope,
+            inviteCode = inviteCode
+        )
+    }
+    val shareText = remember(invite.workspaceName, invite.role, invite.memberEmail, inviteCode, inviteLink, androidDeepLink, plantScope) {
         buildPendingInviteShareText(
             workspaceName = invite.workspaceName.ifBlank { formatPlantWorkspaceName(plantScope) },
             role = invite.resolvedRole(),
             memberEmail = invite.memberEmail,
             inviteCode = inviteCode,
-            inviteLink = inviteLink
+            inviteLink = inviteLink,
+            androidDeepLink = androidDeepLink
         )
     }
     val deliveryLabel = when (invite.emailDeliveryStatus.trim().lowercase()) {
@@ -889,11 +1030,39 @@ private fun PendingInviteRow(
                 }
             }
 
-            // Inline Copy Code / Copy Link / Share / Email actions
+            // Inline QR Code / Copy Code / Copy Link / Share / Email actions
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                OutlinedButton(
+                    onClick = {
+                        onShowQr(
+                            PendingInvitePass(
+                                inviteId = invite.id,
+                                workspaceOwnerId = ownerId,
+                                workspaceName = invite.workspaceName.ifBlank { formatPlantWorkspaceName(plantScope) },
+                                plantSection = plantScope,
+                                memberEmail = invite.memberEmail,
+                                memberDisplayName = invite.memberDisplayName,
+                                role = invite.resolvedRole(),
+                                inviteCode = inviteCode,
+                                inviteLink = inviteLink,
+                                androidDeepLink = androidDeepLink,
+                                shareText = shareText
+                            )
+                        )
+                    },
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("qr_invite_${invite.memberEmail}")
+                ) {
+                    Icon(Icons.Filled.QrCode2, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("QR Code", style = MaterialTheme.typography.labelMedium)
+                }
                 OutlinedButton(
                     onClick = { onCopyCode(inviteCode) },
                     shape = RoundedCornerShape(8.dp),

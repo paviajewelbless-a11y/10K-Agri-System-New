@@ -185,7 +185,7 @@ fun AuthScreen(
                         FeatureRow(Icons.Filled.Inventory, "Real-Time Inventory & Recovery Loop", "Tracks opening stock, recovered kg, dispatches & days of cover.")
                         FeatureRow(Icons.Filled.LocalShipping, "Dispatch & Customer Order Link", "Instant stock-out deductions and order fulfillment tracking.")
                         FeatureRow(Icons.Filled.Factory, "Order-Driven Production Queue", "Prioritizes MIXING/CONVEYOR & GRINDING lines automatically.")
-                        FeatureRow(Icons.Filled.AutoAwesome, "Gemini Plant Ops Assistant", "Live AI stockout risk insights and multi-turn shift planning chat.")
+                        FeatureRow(Icons.Filled.AutoAwesome, "10K Agri bot Assistant", "Live AI stockout risk insights, BOM alerts & multi-turn shift planning.")
 
                         if (errorMessage != null) {
                             Surface(

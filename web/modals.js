@@ -197,6 +197,7 @@ export function openOrderModal(state, existingOrder, actions) {
         </div>
         <div class="form-field">
           <label>Feed Product (SKU)</label>
+          ${!isEdit ? `<input type="search" id="order-sku-search" placeholder="Search feed product (SKU) or plant..." style="margin-bottom:6px;" />` : ""}
           <select name="productName" ${isEdit ? "disabled" : "required"}>${skuSelectOptions(state.skus, o.productName)}</select>
         </div>
         <div class="form-row-2">
@@ -229,6 +230,28 @@ export function openOrderModal(state, existingOrder, actions) {
     (root) => {
       const form = root.querySelector("#order-form");
       if (!isEdit) {
+        const skuSearchInput = root.querySelector("#order-sku-search");
+        if (skuSearchInput) {
+          skuSearchInput.oninput = () => {
+            const q = skuSearchInput.value.trim().toLowerCase();
+            const currentSelected = form.productName.value;
+            const filteredSkus = q
+              ? state.skus.filter(
+                  (s) =>
+                    String(s.productName || "").toLowerCase().includes(q) ||
+                    String(s.section || "").toLowerCase().includes(q)
+                )
+              : state.skus;
+            form.productName.innerHTML = skuSelectOptions(
+              filteredSkus,
+              filteredSkus.some((s) => s.productName === currentSelected)
+                ? currentSelected
+                : filteredSkus[0]?.productName || ""
+            );
+            const sku = state.skus.find((s) => s.productName === form.productName.value);
+            if (sku) form.bagWeightKg.value = sku.standardBagWeightKg;
+          };
+        }
         form.productName.onchange = () => {
           const sku = state.skus.find((s) => s.productName === form.productName.value);
           if (sku) form.bagWeightKg.value = sku.standardBagWeightKg;

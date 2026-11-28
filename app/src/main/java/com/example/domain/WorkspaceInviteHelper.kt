@@ -34,6 +34,7 @@ data class PendingInvitePass(
     val role: WorkspaceRole,
     val inviteCode: String,
     val inviteLink: String,
+    val androidDeepLink: String = "",
     val shareText: String
 )
 
@@ -128,6 +129,31 @@ private fun decodeQueryComponent(value: String): String = try {
     value
 }
 
+private fun buildInviteQueryString(
+    workspaceOwnerId: String = "",
+    recipientEmail: String = "",
+    role: WorkspaceRole = WorkspaceRole.OPERATOR,
+    inviteId: String = "",
+    plantSection: String = PLANT_SCOPE_ALL,
+    inviteCode: String = ""
+): String {
+    val cleanWorkspace = workspaceOwnerId.trim()
+    val cleanEmail = recipientEmail.trim().lowercase()
+    val cleanInviteId = inviteId.trim()
+    val normalizedPlant = normalizePlantSectionTarget(plantSection)
+    val cleanCode = inviteCode.trim().uppercase()
+
+    return buildList {
+        add("action=team_invite")
+        if (cleanInviteId.isNotEmpty()) add("invite=${encodeQueryComponent(cleanInviteId)}")
+        if (cleanWorkspace.isNotEmpty()) add("workspace=${encodeQueryComponent(cleanWorkspace)}")
+        if (cleanEmail.isNotEmpty()) add("email=${encodeQueryComponent(cleanEmail)}")
+        add("role=${encodeQueryComponent(role.label)}")
+        if (normalizedPlant != PLANT_SCOPE_ALL) add("plant=${encodeQueryComponent(normalizedPlant)}")
+        if (cleanCode.isNotEmpty()) add("code=${encodeQueryComponent(cleanCode)}")
+    }.joinToString("&")
+}
+
 fun buildPlantWorkspaceInviteLink(
     workspaceOwnerId: String = "",
     recipientEmail: String = "",
@@ -138,23 +164,34 @@ fun buildPlantWorkspaceInviteLink(
     baseUrl: String = DEFAULT_INVITE_WEB_BASE_URL
 ): String {
     val cleanBase = baseUrl.trim().ifBlank { DEFAULT_INVITE_WEB_BASE_URL }.trimEnd('/')
-    val cleanWorkspace = workspaceOwnerId.trim()
-    val cleanEmail = recipientEmail.trim().lowercase()
-    val cleanInviteId = inviteId.trim()
-    val normalizedPlant = normalizePlantSectionTarget(plantSection)
-    val cleanCode = inviteCode.trim().uppercase()
+    val query = buildInviteQueryString(
+        workspaceOwnerId = workspaceOwnerId,
+        recipientEmail = recipientEmail,
+        role = role,
+        inviteId = inviteId,
+        plantSection = plantSection,
+        inviteCode = inviteCode
+    )
+    return "$cleanBase/?$query"
+}
 
-    val params = buildList {
-        add("action=team_invite")
-        if (cleanInviteId.isNotEmpty()) add("invite=${encodeQueryComponent(cleanInviteId)}")
-        if (cleanWorkspace.isNotEmpty()) add("workspace=${encodeQueryComponent(cleanWorkspace)}")
-        if (cleanEmail.isNotEmpty()) add("email=${encodeQueryComponent(cleanEmail)}")
-        add("role=${encodeQueryComponent(role.label)}")
-        if (normalizedPlant != PLANT_SCOPE_ALL) add("plant=${encodeQueryComponent(normalizedPlant)}")
-        if (cleanCode.isNotEmpty()) add("code=${encodeQueryComponent(cleanCode)}")
-    }.joinToString("&")
-
-    return "$cleanBase/?$params"
+fun buildAndroidInviteDeepLink(
+    workspaceOwnerId: String = "",
+    recipientEmail: String = "",
+    role: WorkspaceRole = WorkspaceRole.OPERATOR,
+    inviteId: String = "",
+    plantSection: String = PLANT_SCOPE_ALL,
+    inviteCode: String = ""
+): String {
+    val query = buildInviteQueryString(
+        workspaceOwnerId = workspaceOwnerId,
+        recipientEmail = recipientEmail,
+        role = role,
+        inviteId = inviteId,
+        plantSection = plantSection,
+        inviteCode = inviteCode
+    )
+    return "feedmillops://invite?$query"
 }
 
 fun buildPendingInviteShareText(
@@ -162,15 +199,19 @@ fun buildPendingInviteShareText(
     role: WorkspaceRole,
     memberEmail: String,
     inviteCode: String,
-    inviteLink: String
-): String = listOf(
-    "10K Agri Ops • Plant Workspace Invite",
-    "Workspace: $workspaceName",
-    "Role: ${role.label}",
-    "Google Email: ${memberEmail.trim().lowercase()}",
-    "Invite Code: $inviteCode",
-    "Invite Link: $inviteLink"
-).joinToString("\n")
+    inviteLink: String,
+    androidDeepLink: String = ""
+): String = buildList {
+    add("10K Agri Ops • Plant Workspace Invite")
+    add("Workspace: $workspaceName")
+    add("Role: ${role.label}")
+    add("Google Email: ${memberEmail.trim().lowercase()}")
+    add("Invite Code: $inviteCode")
+    add("Invite Link: $inviteLink")
+    if (androidDeepLink.isNotBlank()) {
+        add("Android App Link: $androidDeepLink")
+    }
+}.joinToString("\n")
 
 fun generatePendingInvitePass(
     ownerId: String,
@@ -203,12 +244,21 @@ fun generatePendingInvitePass(
         inviteCode = inviteCode,
         baseUrl = baseUrl
     )
+    val androidDeepLink = buildAndroidInviteDeepLink(
+        workspaceOwnerId = cleanOwnerId,
+        recipientEmail = cleanEmail,
+        role = role,
+        inviteId = resolvedInviteId,
+        plantSection = resolvedPlant,
+        inviteCode = inviteCode
+    )
     val shareText = buildPendingInviteShareText(
         workspaceName = workspaceName,
         role = role,
         memberEmail = cleanEmail,
         inviteCode = inviteCode,
-        inviteLink = inviteLink
+        inviteLink = inviteLink,
+        androidDeepLink = androidDeepLink
     )
     return PendingInvitePass(
         inviteId = resolvedInviteId,
@@ -220,6 +270,7 @@ fun generatePendingInvitePass(
         role = role,
         inviteCode = inviteCode,
         inviteLink = inviteLink,
+        androidDeepLink = androidDeepLink,
         shareText = shareText
     )
 }

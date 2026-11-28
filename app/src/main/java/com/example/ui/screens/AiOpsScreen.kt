@@ -4,6 +4,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,7 +26,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.LocalShipping
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Science
+import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -34,6 +41,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -47,6 +55,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isShiftPressed
@@ -56,16 +65,30 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.domain.OperationsCalculator
 import com.example.model.ChatMessage
+import com.example.model.PlantKpis
 import com.example.ui.components.LocalIsDesktopLayout
 import com.example.ui.components.desktopPointerHand
 import com.example.ui.theme.ForestEmerald
 import com.example.ui.theme.StatusCriticalTextDark
+import com.example.ui.theme.StatusHealthyTextDark
 import com.example.ui.theme.StatusWatchTextDark
 import com.example.viewmodel.AiInsightState
 
 @Composable
 fun AiOpsScreen(
+    kpis: PlantKpis = PlantKpis(
+        totalAvailableStockKg = 0.0,
+        totalAvailableBags = 0.0,
+        totalDispatchedKg = 0.0,
+        totalOpenOrdersKg = 0.0,
+        averageRecoveryPct = 100.0,
+        skusNeedingProduction = 0,
+        criticalSkuCount = 0
+    ),
+    urgentRawAlertsCount: Int = 0,
+    activeReprocessCount: Int = 0,
     insightState: AiInsightState,
     chatMessages: List<ChatMessage>,
     isChatSending: Boolean,
@@ -103,6 +126,9 @@ fun AiOpsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 PlantIntelligenceCard(
+                    kpis = kpis,
+                    urgentRawAlertsCount = urgentRawAlertsCount,
+                    activeReprocessCount = activeReprocessCount,
                     insightState = insightState,
                     onRunPlantAnalysis = onRunPlantAnalysis
                 )
@@ -123,6 +149,7 @@ fun AiOpsScreen(
                 ) {
                     ChatHeaderAndQuickPrompts(
                         hasMessages = chatMessages.isNotEmpty(),
+                        isChatSending = isChatSending,
                         onClearChat = onClearChat,
                         onSendChatMessage = onSendChatMessage
                     )
@@ -162,6 +189,9 @@ fun AiOpsScreen(
             ) {
                 item {
                     PlantIntelligenceCard(
+                        kpis = kpis,
+                        urgentRawAlertsCount = urgentRawAlertsCount,
+                        activeReprocessCount = activeReprocessCount,
                         insightState = insightState,
                         onRunPlantAnalysis = onRunPlantAnalysis
                     )
@@ -170,6 +200,7 @@ fun AiOpsScreen(
                 item {
                     ChatHeaderAndQuickPrompts(
                         hasMessages = chatMessages.isNotEmpty(),
+                        isChatSending = isChatSending,
                         onClearChat = onClearChat,
                         onSendChatMessage = onSendChatMessage
                     )
@@ -191,8 +222,12 @@ fun AiOpsScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PlantIntelligenceCard(
+    kpis: PlantKpis,
+    urgentRawAlertsCount: Int,
+    activeReprocessCount: Int,
     insightState: AiInsightState,
     onRunPlantAnalysis: () -> Unit
 ) {
@@ -213,9 +248,12 @@ private fun PlantIntelligenceCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Gemini Plant Intelligence", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        "Structured risk & shift analysis grounded in Bulacan Plant Firestore state",
+                        "10K Agri bot Intelligence",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Text(
+                        "Full-plant diagnostics grounded in live SKUs, POs, recovery, schedules & BOMs",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -229,7 +267,7 @@ private fun PlantIntelligenceCard(
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = ForestEmerald,
-                        contentColor = androidx.compose.ui.graphics.Color.White
+                        contentColor = Color.White
                     )
                 ) {
                     Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -238,10 +276,39 @@ private fun PlantIntelligenceCard(
                 }
             }
 
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                TelemetryPill("Avail: ${OperationsCalculator.formatKg(kpis.totalAvailableStockKg)} kg")
+                TelemetryPill(
+                    "Open PO: ${OperationsCalculator.formatKg(kpis.totalOpenOrdersKg)} kg",
+                    isWarn = kpis.totalOpenOrdersKg > 0.0
+                )
+                TelemetryPill(
+                    "Rec: ${String.format("%.1f%%", kpis.averageRecoveryPct)}",
+                    isWarn = kpis.averageRecoveryPct < 98.5,
+                    isHealthy = kpis.averageRecoveryPct >= 98.5
+                )
+                TelemetryPill(
+                    "${kpis.criticalSkuCount} Critical SKUs",
+                    isCritical = kpis.criticalSkuCount > 0,
+                    isHealthy = kpis.criticalSkuCount == 0
+                )
+                TelemetryPill(
+                    "$urgentRawAlertsCount Raw Alerts",
+                    isWarn = urgentRawAlertsCount > 0,
+                    isHealthy = urgentRawAlertsCount == 0
+                )
+                if (activeReprocessCount > 0) {
+                    TelemetryPill("$activeReprocessCount Reprocess", isWarn = true)
+                }
+            }
+
             when (insightState) {
                 AiInsightState.Idle -> {
                     Text(
-                        "Tap Analyze to generate structured stockout alerts, recovery warnings, and next-shift production priorities.",
+                        "Tap Analyze for 10K Agri bot to evaluate stockouts, rush customer POs, BOM raw material shortages, recovery losses, and shift plans.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -252,7 +319,10 @@ private fun PlantIntelligenceCard(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Text("Analyzing inventory, dispatches, and recovery batches...", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            "10K Agri bot is analyzing Bulacan Plant inventory, POs, schedules & BOMs...",
+                            style = MaterialTheme.typography.bodySmall
+                        )
                     }
                 }
                 is AiInsightState.Error -> {
@@ -261,25 +331,71 @@ private fun PlantIntelligenceCard(
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = insightState.message,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(10.dp)
-                        )
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = insightState.message,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            OutlinedButton(
+                                onClick = onRunPlantAnalysis,
+                                modifier = Modifier
+                                    .desktopPointerHand()
+                                    .testTag("retry_analyze_plant_button"),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Retry Analysis")
+                            }
+                        }
                     }
                 }
                 is AiInsightState.Success -> {
                     val data = insightState.insight
                     Text(data.executiveSummary, style = MaterialTheme.typography.bodyMedium)
                     if (data.stockoutAlerts.isNotEmpty()) {
-                        InsightSection("Stockout & Order Alerts", data.stockoutAlerts, StatusCriticalTextDark)
+                        InsightSection(
+                            "Stockout & Low-Cover Alerts",
+                            data.stockoutAlerts,
+                            StatusCriticalTextDark,
+                            Icons.Filled.Inventory2
+                        )
+                    }
+                    if (data.orderPriorityAlerts.isNotEmpty()) {
+                        InsightSection(
+                            "Customer Order Priorities",
+                            data.orderPriorityAlerts,
+                            StatusCriticalTextDark,
+                            Icons.Filled.ShoppingCart
+                        )
                     }
                     if (data.recoveryWarnings.isNotEmpty()) {
-                        InsightSection("Recovery Variance Warnings", data.recoveryWarnings, StatusWatchTextDark)
+                        InsightSection(
+                            "Recovery & Reprocess Warnings",
+                            data.recoveryWarnings,
+                            StatusWatchTextDark,
+                            Icons.Filled.Warning
+                        )
+                    }
+                    if (data.rawMaterialAlerts.isNotEmpty()) {
+                        InsightSection(
+                            "Raw Material & BOM Bottlenecks",
+                            data.rawMaterialAlerts,
+                            StatusWatchTextDark,
+                            Icons.Filled.Science
+                        )
                     }
                     if (data.shiftRecommendations.isNotEmpty()) {
-                        InsightSection("Next-Shift Recommendations", data.shiftRecommendations, MaterialTheme.colorScheme.primary)
+                        InsightSection(
+                            "Next-Shift Production Plan",
+                            data.shiftRecommendations,
+                            MaterialTheme.colorScheme.primary,
+                            Icons.Filled.LocalShipping
+                        )
                     }
                 }
             }
@@ -288,8 +404,41 @@ private fun PlantIntelligenceCard(
 }
 
 @Composable
+private fun TelemetryPill(
+    label: String,
+    isCritical: Boolean = false,
+    isWarn: Boolean = false,
+    isHealthy: Boolean = false
+) {
+    val bg = when {
+        isCritical -> MaterialTheme.colorScheme.errorContainer
+        isWarn -> MaterialTheme.colorScheme.tertiaryContainer
+        isHealthy -> MaterialTheme.colorScheme.secondaryContainer
+        else -> MaterialTheme.colorScheme.surfaceVariant
+    }
+    val fg = when {
+        isCritical -> MaterialTheme.colorScheme.onErrorContainer
+        isWarn -> MaterialTheme.colorScheme.onTertiaryContainer
+        isHealthy -> StatusHealthyTextDark
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Surface(
+        color = bg,
+        shape = RoundedCornerShape(999.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = fg,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@Composable
 private fun ChatHeaderAndQuickPrompts(
     hasMessages: Boolean,
+    isChatSending: Boolean,
     onClearChat: () -> Unit,
     onSendChatMessage: (String) -> Unit
 ) {
@@ -299,10 +448,20 @@ private fun ChatHeaderAndQuickPrompts(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Plant Ops Assistant Chat", style = MaterialTheme.typography.titleMedium)
+            Column {
+                Text(
+                    "10K Agri bot Chat",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                )
+                Text(
+                    "Multi-turn Bulacan Plant supervisor advisor",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             TextButton(
                 onClick = onClearChat,
-                enabled = hasMessages,
+                enabled = hasMessages && !isChatSending,
                 modifier = Modifier
                     .desktopPointerHand()
                     .testTag("reset_ai_chat_button")
@@ -323,12 +482,15 @@ private fun ChatHeaderAndQuickPrompts(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             listOf(
-                "Which SKUs are at stockout risk?",
-                "Summarize our Oct recovery losses",
-                "Plan tomorrow's MIXING/CONVEYOR shift"
+                "Which SKUs will stock out first?",
+                "Which customer orders are at risk?",
+                "Plan next 24h shift by milling line",
+                "Summarize recovery losses < 98.5%",
+                "Check raw material & BOM shortages"
             ).forEach { quick ->
                 AssistChip(
-                    onClick = { onSendChatMessage(quick) },
+                    onClick = { if (!isChatSending) onSendChatMessage(quick) },
+                    enabled = !isChatSending,
                     label = { Text(quick) },
                     modifier = Modifier.desktopPointerHand()
                 )
@@ -348,18 +510,18 @@ private fun ChatBubbleRow(
     ) {
         Surface(
             color = if (msg.isUser) ForestEmerald else MaterialTheme.colorScheme.surfaceVariant,
-            contentColor = if (msg.isUser) androidx.compose.ui.graphics.Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+            contentColor = if (msg.isUser) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier.widthIn(max = maxWidthDp.dp)
         ) {
             Column(modifier = Modifier.padding(12.dp)) {
                 Text(
-                    text = if (msg.isUser) "You" else "Bulacan Ops AI",
+                    text = if (msg.isUser) "You" else "10K Agri bot",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = msg.text.ifBlank { if (msg.isStreaming) "Thinking..." else "" },
+                    text = msg.text.ifBlank { if (msg.isStreaming) "Analyzing live plant telemetry..." else "" },
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
@@ -391,8 +553,8 @@ private fun ChatInputBar(
                 onValueChange = onInputChange,
                 placeholder = {
                     Text(
-                        if (isDesktop) "Ask about stock, orders, recovery, or shift plans (Enter to send)..."
-                        else "Ask about stock, orders, recovery, or shift plans..."
+                        if (isDesktop) "Ask 10K Agri bot about stock, POs, BOMs, or shift plans (Enter to send)..."
+                        else "Ask 10K Agri bot about stock, POs, recovery, or shift plans..."
                     )
                 },
                 maxLines = 3,
@@ -421,17 +583,17 @@ private fun ChatInputBar(
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = ForestEmerald,
-                    contentColor = androidx.compose.ui.graphics.Color.White
+                    contentColor = Color.White
                 )
             ) {
                 if (isChatSending) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(18.dp),
-                        color = androidx.compose.ui.graphics.Color.White,
+                        color = Color.White,
                         strokeWidth = 2.dp
                     )
                 } else {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message")
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message to 10K Agri bot")
                 }
             }
         }
@@ -442,12 +604,13 @@ private fun ChatInputBar(
 private fun InsightSection(
     title: String,
     items: List<String>,
-    accent: androidx.compose.ui.graphics.Color
+    accent: Color,
+    icon: androidx.compose.ui.graphics.vector.ImageVector = Icons.Filled.Warning
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Icon(Icons.Filled.Warning, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
-            Text(title, style = MaterialTheme.typography.titleSmall, color = accent)
+            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+            Text(title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = accent)
         }
         items.forEach { bullet ->
             Text("• $bullet", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)

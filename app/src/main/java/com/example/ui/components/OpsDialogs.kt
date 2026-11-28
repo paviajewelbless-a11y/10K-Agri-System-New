@@ -2670,6 +2670,7 @@ fun OrderEditorDialog(
 
     // Multi-item order state for new orders
     var selectedItems by remember { mutableStateOf<List<MultiOrderItemDraft>>(emptyList()) }
+    var skuSearchQuery by remember { mutableStateOf("") }
     var showItemPicker by remember { mutableStateOf(false) }
     var alsoScheduleProduction by remember { mutableStateOf(false) }
 
@@ -2917,6 +2918,145 @@ fun OrderEditorDialog(
                         }
                     }
 
+                    val selectedKeysSet = remember(selectedItems) { selectedItems.map { it.key }.toSet() }
+                    val matchingQuickSkus = remember(skus, skuSearchQuery) {
+                        val q = skuSearchQuery.trim()
+                        if (q.isEmpty()) {
+                            emptyList()
+                        } else {
+                            skus.filter { sku ->
+                                sku.productName.contains(q, ignoreCase = true) ||
+                                    sku.section.contains(q, ignoreCase = true)
+                            }.sortedWith(compareBy({ it.productName.lowercase() }, { it.section }))
+                                .take(8)
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = skuSearchQuery,
+                        onValueChange = { skuSearchQuery = it },
+                        label = { Text("Search Feed Product (SKU)") },
+                        placeholder = { Text("Search by product name or plant to add...") },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search feed products") },
+                        trailingIcon = if (skuSearchQuery.isNotEmpty()) {
+                            {
+                                IconButton(
+                                    onClick = { skuSearchQuery = "" },
+                                    modifier = Modifier.testTag("order_sku_search_clear")
+                                ) {
+                                    Icon(Icons.Filled.Clear, contentDescription = "Clear feed product search")
+                                }
+                            }
+                        } else null,
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("order_sku_search_input")
+                    )
+
+                    if (skuSearchQuery.isNotBlank()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("order_sku_search_results")
+                        ) {
+                            if (matchingQuickSkus.isEmpty()) {
+                                Text(
+                                    text = "No feed products (SKUs) match \"${skuSearchQuery.trim()}\".",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            } else {
+                                Column(
+                                    modifier = Modifier.padding(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    matchingQuickSkus.forEach { sku ->
+                                        val k = skuStableKey(sku)
+                                        val isAdded = k in selectedKeysSet
+                                        val availKg = availByKey[k] ?: availByName[sku.productName] ?: 0.0
+                                        Surface(
+                                            color = if (isAdded) {
+                                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                            } else {
+                                                MaterialTheme.colorScheme.surface
+                                            },
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (isAdded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                            ),
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    selectedItems = if (isAdded) {
+                                                        selectedItems.filterNot { it.key == k }
+                                                    } else {
+                                                        selectedItems + MultiOrderItemDraft(
+                                                            key = k,
+                                                            sku = sku,
+                                                            bagsText = "100",
+                                                            bagWtText = sku.standardBagWeightKg.toString()
+                                                        )
+                                                    }
+                                                }
+                                                .testTag("order_quick_add_sku_$k")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = sku.productName,
+                                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = "${sku.section} • ${sku.standardBagWeightKg} kg/bag • Avail: ${OperationsCalculator.formatKg(availKg)} kg",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Surface(
+                                                    color = if (isAdded) ForestEmerald else MaterialTheme.colorScheme.secondaryContainer,
+                                                    shape = RoundedCornerShape(8.dp)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = if (isAdded) Icons.Filled.Check else Icons.Filled.Add,
+                                                            contentDescription = null,
+                                                            tint = if (isAdded) Color.White else MaterialTheme.colorScheme.onSecondaryContainer,
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                        Text(
+                                                            text = if (isAdded) "Added" else "Add",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                            color = if (isAdded) Color.White else MaterialTheme.colorScheme.onSecondaryContainer
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     if (selectedItems.isEmpty()) {
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceVariant,
@@ -2926,7 +3066,7 @@ fun OrderEditorDialog(
                                 .clickable { showItemPicker = true }
                         ) {
                             Text(
-                                text = "Tap Select Items to choose one or multiple feeds / raw materials for this order.",
+                                text = "Search above or tap Select Items to choose one or multiple feed products (SKUs) for this order.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(12.dp)

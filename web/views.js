@@ -1780,11 +1780,16 @@ export function renderDailyLogTab(state, activeRole) {
   `;
 }
 
-export function renderAiOpsTab(state, summaries, kpis) {
+export function renderAiOpsTab(state, summaries, kpis, connConfig = {}) {
   const aiState = state.aiOps || {};
   const insight = aiState.insight || null;
   const isAnalyzing = Boolean(aiState.analyzing);
   const aiError = aiState.error || "";
+  const cloudNotice = aiState.cloudNotice || "";
+  const showConnectPanel = Boolean(aiState.showConnectPanel);
+  const engineMode = insight?.engineMode || aiState.engineMode || "auto";
+  const hasUserKey = Boolean(String(connConfig?.geminiApiKey || "").trim());
+  const hasWebAppCheck = Boolean(String(connConfig?.siteKey || "").trim() || String(connConfig?.debugToken || "").trim());
   const messages = Array.isArray(aiState.messages) ? aiState.messages : [];
   const isSending = Boolean(aiState.chatSending);
 
@@ -1796,19 +1801,86 @@ export function renderAiOpsTab(state, summaries, kpis) {
     lookbackDays: state.simLookbackDays
   });
   const urgentRawCount = forecasts.filter((f) => f.status !== "Healthy").length;
+  const activeReprocessCount = (state.reprocessItems || []).filter(
+    (r) => !r.flaggedToInventory && r.status !== "Flagged to Inventory"
+  ).length;
+
+  let modeLabel = "Model: gemini-3.8-flash";
+  let modeClass = "pill-neutral";
+  if (engineMode === "telemetry") {
+    modeLabel = "Live Telemetry Engine";
+    modeClass = "pill-warn";
+  } else if (engineMode === "gemini_key" || hasUserKey) {
+    modeLabel = "Gemini AI (Browser Key)";
+    modeClass = "pill-healthy";
+  } else if (engineMode === "gemini") {
+    modeLabel = "Gemini 3.8 Flash Live";
+    modeClass = "pill-healthy";
+  } else if (hasWebAppCheck) {
+    modeLabel = "Gemini 3.8 + App Check";
+    modeClass = "pill-neutral";
+  }
 
   const quickPrompts = [
     "Which SKUs will stock out first?",
     "Plan next 24h production shift",
-    "Summarize recovery losses < 98.5%",
     "Which customer orders are at risk?",
-    "Check raw material restock urgency"
+    "Summarize recovery losses < 98.5%",
+    "Check raw material & BOM urgency"
   ];
+
+  const connectPanelHtml = showConnectPanel
+    ? `
+      <div class="ai-connect-panel">
+        <div class="section-head" style="margin-bottom:0;">
+          <div>
+            <strong style="font-size:13px;">Connect Cloud Gemini on Web</strong>
+            <div style="font-size:11.5px; color:var(--muted);">Saved only in this browser. Fixes Firebase App Check <code>[401]</code> when calling Cloud Gemini directly from Web.</div>
+          </div>
+          <span class="pill pill-neutral">Project: ${escapeHtml(FIRESTORE_PROJECT_ID)}</span>
+        </div>
+        <div class="ai-connect-grid">
+          <label class="field-label" style="grid-column: 1 / -1;">
+            <span>Google AI Studio Gemini API Key (optional — fastest Web option)</span>
+            <input id="ai-conn-api-key" type="password" autocomplete="off" placeholder="AIza..." value="${escapeHtml(connConfig?.geminiApiKey || "")}" />
+          </label>
+          <label class="field-label">
+            <span>Firebase Web reCAPTCHA Site Key (optional)</span>
+            <input id="ai-conn-site-key" type="text" placeholder="6L..." value="${escapeHtml(connConfig?.siteKey || "")}" />
+          </label>
+          <label class="field-label">
+            <span>reCAPTCHA Provider</span>
+            <select id="ai-conn-provider-type">
+              <option value="enterprise" ${connConfig?.providerType !== "v3" ? "selected" : ""}>reCAPTCHA Enterprise</option>
+              <option value="v3" ${connConfig?.providerType === "v3" ? "selected" : ""}>reCAPTCHA v3</option>
+            </select>
+          </label>
+          <label class="field-label" style="grid-column: 1 / -1;">
+            <span>Firebase App Check Debug Token (optional — for local/authorized browser testing)</span>
+            <input id="ai-conn-debug-token" type="text" placeholder="UUID debug token from Firebase Console" value="${escapeHtml(connConfig?.debugToken || "")}" />
+          </label>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button id="ai-save-connect-btn" type="button" class="btn btn-primary btn-sm">Save Browser AI Settings</button>
+          <button id="ai-clear-connect-btn" type="button" class="btn btn-sm">Clear Keys</button>
+        </div>
+      </div>
+    `
+    : "";
+
+  const noticeHtml = cloudNotice
+    ? `
+      <div class="ai-notice-box">
+        <div style="font-weight:700; font-size:12px; color:#854d0e;">Live Telemetry Mode Active</div>
+        <div style="font-size:12px; color:#5c3d09; line-height:1.45;">${escapeHtml(cloudNotice)}</div>
+      </div>
+    `
+    : "";
 
   let intelligenceBody = `
     <div class="ai-section-box">
       <div style="font-size:13px; color:var(--muted); line-height:1.5;">
-        Click <strong>Analyze</strong> to run Gemini structured risk &amp; next-shift analysis grounded in your live Bulacan Plant Firestore inventory, open orders, batches, schedules, and raw materials.
+        Click <strong>Analyze</strong> for <strong>10K Agri bot</strong> to evaluate all 4 plant sections, stockout risks, rush customer POs, recovery variance, active schedules, reprocess holds, and BOM raw material bottlenecks.
       </div>
     </div>
   `;
@@ -1816,21 +1888,23 @@ export function renderAiOpsTab(state, summaries, kpis) {
   if (isAnalyzing) {
     intelligenceBody = `
       <div class="ai-section-box healthy">
-        <div style="font-weight:700;">Analyzing Bulacan Plant telemetry with Gemini (gemini-3.8-flash)...</div>
-        <div style="font-size:12px; color:var(--muted);">Evaluating ${summaries.length} SKUs, ${state.orders.length} orders, ${state.batches.length} batches, and ${state.rawMaterials.length} raw materials.</div>
+        <div style="font-weight:700;">10K Agri bot is analyzing Bulacan Plant telemetry...</div>
+        <div style="font-size:12px; color:var(--muted);">Evaluating ${summaries.length} SKUs across 4 plants, ${state.orders.length} orders, ${state.batches.length} batches, ${state.schedules.length} schedules &amp; ${state.rawMaterials.length} raw materials.</div>
       </div>
     `;
   } else if (aiError) {
     intelligenceBody = `
       <div class="ai-section-box critical">
-        <div class="ai-section-title" style="color:var(--critical);">Gemini AI Connection Error</div>
+        <div class="ai-section-title" style="color:var(--critical);">10K Agri bot Connection Error</div>
         <div style="font-size:13px; color:#6b1f18; line-height:1.45;">${escapeHtml(aiError)}</div>
-        <div style="font-size:11px; color:var(--muted);">Verify Firebase AI Logic / Gemini API is enabled on project <code>${FIRESTORE_PROJECT_ID}</code> and retry.</div>
+        <div style="font-size:11px; color:var(--muted);">Use <strong>Connect Cloud AI</strong> to add a Web App Check token or Gemini API key, or click <strong>Analyze</strong> to retry.</div>
       </div>
     `;
   } else if (insight) {
     const stockouts = Array.isArray(insight.stockoutAlerts) ? insight.stockoutAlerts : [];
+    const orderAlerts = Array.isArray(insight.orderPriorityAlerts) ? insight.orderPriorityAlerts : [];
     const warnings = Array.isArray(insight.recoveryWarnings) ? insight.recoveryWarnings : [];
+    const rawAlerts = Array.isArray(insight.rawMaterialAlerts) ? insight.rawMaterialAlerts : [];
     const recs = Array.isArray(insight.shiftRecommendations) ? insight.shiftRecommendations : [];
     intelligenceBody = `
       <div class="ai-section-box healthy">
@@ -1845,6 +1919,14 @@ export function renderAiOpsTab(state, summaries, kpis) {
             : `<div style="font-size:12px; color:var(--muted);">No immediate stockout alerts flagged.</div>`
         }
       </div>
+      ${
+        orderAlerts.length
+          ? `<div class="ai-section-box warn">
+              <div class="ai-section-title" style="color:#854d0e;">Customer Order Priorities (${orderAlerts.length})</div>
+              <ul class="ai-bullet-list">${orderAlerts.map((o) => `<li>${escapeHtml(o)}</li>`).join("")}</ul>
+            </div>`
+          : ""
+      }
       <div class="ai-section-box warn">
         <div class="ai-section-title" style="color:#854d0e;">Recovery Variance Warnings (${warnings.length})</div>
         ${
@@ -1853,6 +1935,14 @@ export function renderAiOpsTab(state, summaries, kpis) {
             : `<div style="font-size:12px; color:var(--muted);">All recent production batches are within recovery targets.</div>`
         }
       </div>
+      ${
+        rawAlerts.length
+          ? `<div class="ai-section-box warn">
+              <div class="ai-section-title" style="color:#854d0e;">Raw Material &amp; BOM Bottlenecks (${rawAlerts.length})</div>
+              <ul class="ai-bullet-list">${rawAlerts.map((r) => `<li>${escapeHtml(r)}</li>`).join("")}</ul>
+            </div>`
+          : ""
+      }
       <div class="ai-section-box">
         <div class="ai-section-title" style="color:var(--emerald-dark);">Next-Shift Production Recommendations (${recs.length})</div>
         ${
@@ -1869,30 +1959,39 @@ export function renderAiOpsTab(state, summaries, kpis) {
       <div class="card" style="display:grid; gap:12px;">
         <div class="section-head" style="margin-bottom:0;">
           <div>
-            <h3>Gemini Plant Intelligence</h3>
-            <div style="font-size:12px; color:var(--muted);">Structured risk &amp; shift planner • Model: <code>gemini-3.8-flash</code></div>
+            <h3>10K Agri bot Intelligence</h3>
+            <div style="font-size:12px; color:var(--muted); display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:2px;">
+              <span>All Plants &amp; BOM Planner</span>
+              <span class="pill ${modeClass} ai-mode-badge">${escapeHtml(modeLabel)}</span>
+            </div>
           </div>
-          <button id="ai-analyze-btn" class="btn btn-primary btn-sm" ${isAnalyzing ? "disabled" : ""}>${isAnalyzing ? "Analyzing..." : "Analyze"}</button>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button id="ai-connect-toggle-btn" type="button" class="btn btn-sm">${showConnectPanel ? "Hide Setup" : "Connect Cloud AI"}</button>
+            <button id="ai-analyze-btn" type="button" class="btn btn-primary btn-sm" ${isAnalyzing ? "disabled" : ""}>${isAnalyzing ? "Analyzing..." : "Analyze"}</button>
+          </div>
         </div>
 
         <div class="chip-row">
           <span class="pill pill-neutral">Avail: ${formatNum(kpis.totalStockKg, 0)} kg</span>
-          <span class="pill ${kpis.openOrderKg > 0 ? "pill-warn" : "pill-neutral"}">Open Ord: ${formatNum(kpis.openOrderKg, 0)} kg</span>
+          <span class="pill ${kpis.openOrderKg > 0 ? "pill-warn" : "pill-neutral"}">Open PO: ${formatNum(kpis.openOrderKg, 0)} kg</span>
           <span class="pill ${kpis.avgRecoveryPct < 98.5 ? "pill-warn" : "pill-healthy"}">Recovery: ${formatNum(kpis.avgRecoveryPct, 1)}%</span>
           <span class="pill ${kpis.criticalSkus > 0 ? "pill-critical" : "pill-healthy"}">${kpis.criticalSkus} Critical SKUs</span>
           <span class="pill ${urgentRawCount > 0 ? "pill-warn" : "pill-healthy"}">${urgentRawCount} Raw Alerts</span>
+          ${activeReprocessCount > 0 ? `<span class="pill pill-warn">${activeReprocessCount} Reprocess</span>` : ""}
         </div>
 
+        ${connectPanelHtml}
+        ${noticeHtml}
         ${intelligenceBody}
       </div>
 
       <div class="card ai-chat-card">
         <div class="section-head" style="margin-bottom:0;">
           <div>
-            <h3>Plant Ops Assistant Chat</h3>
-            <div style="font-size:12px; color:var(--muted);">Multi-turn supervisor advisor grounded in live workspace state</div>
+            <h3>10K Agri bot Chat</h3>
+            <div style="font-size:12px; color:var(--muted);">Multi-turn Bulacan Plant advisor grounded in live Firestore state</div>
           </div>
-          ${messages.length ? `<button id="ai-clear-chat-btn" class="btn btn-sm" ${isSending ? "disabled" : ""}>Reset Chat</button>` : ""}
+          ${messages.length ? `<button id="ai-clear-chat-btn" type="button" class="btn btn-sm" ${isSending ? "disabled" : ""}>Reset Chat</button>` : ""}
         </div>
 
         <div class="chip-row no-print">
@@ -1910,17 +2009,24 @@ export function renderAiOpsTab(state, summaries, kpis) {
               ? messages
                   .map(
                     (m) => `
-                    <div class="ai-bubble ${m.isUser ? "user" : "assistant"}">
-                      ${m.text ? escapeHtml(m.text) : m.isStreaming ? "Thinking with live Bulacan Plant context..." : ""}${m.isStreaming && m.text ? " ▌" : ""}
+                    <div class="ai-msg-wrap ${m.isUser ? "user" : "assistant"}">
+                      <div class="ai-msg-meta">${m.isUser ? "You" : "10K Agri bot"}</div>
+                      <div class="ai-bubble ${m.isUser ? "user" : "assistant"}">${
+                        m.text
+                          ? escapeHtml(m.text)
+                          : m.isStreaming
+                          ? "Thinking with live Bulacan Plant context..."
+                          : ""
+                      }${m.isStreaming && m.text ? " ▌" : ""}</div>
                     </div>`
                   )
                   .join("")
-              : `<div class="empty-state" style="margin:auto;">Ask a question below or click a quick prompt above to consult the FeedMill AI Operations Planner.</div>`
+              : `<div class="empty-state" style="margin:auto;">Ask 10K Agri bot below or click a quick prompt above for stockout warnings, customer PO risk, BOM raw materials, recovery variance, or next-shift plans.</div>`
           }
         </div>
 
         <form id="ai-chat-form" class="ai-chat-input-row">
-          <input id="ai-chat-input" type="text" placeholder="Ask about stockouts, open orders, shift plan, or raw materials..." value="${escapeHtml(aiState.draftPrompt || "")}" ${isSending ? "disabled" : ""} />
+          <input id="ai-chat-input" type="text" placeholder="Ask 10K Agri bot about stockouts, open POs, BOM raw materials, or shift plan..." value="${escapeHtml(aiState.draftPrompt || "")}" ${isSending ? "disabled" : ""} />
           <button id="ai-chat-send-btn" type="submit" class="btn btn-primary btn-sm" ${isSending ? "disabled" : ""}>${isSending ? "Sending..." : "Send"}</button>
         </form>
       </div>
@@ -2314,7 +2420,7 @@ export function renderHistoryTab(state, activeRole) {
         ${["ALL", "Orders", "Dispatch", "Schedule", "Recovery", "Inventory", "Reprocess", "Customers", "Reports", "AI Ops", "System"]
           .map(
             (cat) =>
-              `<button type="button" class="chip ${state.historyCategoryFilter === cat ? "active" : ""}" data-history-cat="${cat}">${cat === "ALL" ? "All Categories" : cat}</button>`
+              `<button type="button" class="chip ${state.historyCategoryFilter === cat ? "active" : ""}" data-history-cat="${cat}">${cat === "ALL" ? "All Categories" : cat === "AI Ops" ? "10K Agri bot" : cat}</button>`
           )
           .join("")}
       </div>

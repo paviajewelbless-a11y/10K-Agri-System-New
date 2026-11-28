@@ -480,7 +480,9 @@ data class PlantReportData(
 data class AiPlantInsight(
     val executiveSummary: String,
     val stockoutAlerts: List<String>,
+    val orderPriorityAlerts: List<String> = emptyList(),
     val recoveryWarnings: List<String>,
+    val rawMaterialAlerts: List<String> = emptyList(),
     val shiftRecommendations: List<String>
 )
 
@@ -592,7 +594,9 @@ enum class BreadcrumbCategory(val label: String) {
     companion object {
         fun fromRaw(raw: String): BreadcrumbCategory =
             entries.firstOrNull {
-                it.label.equals(raw, ignoreCase = true) || it.name.equals(raw, ignoreCase = true)
+                it.label.equals(raw, ignoreCase = true) ||
+                    it.name.equals(raw, ignoreCase = true) ||
+                    (it == AI_OPS && raw.equals("10K Agri bot", ignoreCase = true))
             } ?: SYSTEM
     }
 }
@@ -782,8 +786,8 @@ enum class ResetScopeTarget(
         isDataMutation = true
     ),
     AI_CHAT(
-        label = "AI Ops Chat & Insights",
-        description = "Clears Gemini chat conversation & analysis card",
+        label = "10K Agri bot Chat & Insights",
+        description = "Clears 10K Agri bot conversation & plant intelligence card",
         isDataMutation = false
     ),
     HISTORY(

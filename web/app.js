@@ -33,6 +33,7 @@ import {
   REPORT_SECTION_OPTIONS,
   TOTAL_WORKSPACE_COLLECTIONS,
   WORKSPACE_EXPLICIT_STORAGE_PREFIX,
+  answerLocalAgriBotQuestion,
   availableDailyLogSections,
   availablePlantSections,
   buildAiPlantContextSnapshot,
@@ -42,6 +43,7 @@ import {
   buildBomUpdatePayload,
   buildBreadcrumbPayload,
   buildCsvReport,
+  buildLocalAgriBotInsight,
   buildCustomerCreatePayload,
   buildCustomerUpdatePayload,
   buildDailyLogCreatePayload,
@@ -89,6 +91,7 @@ import {
   formatPlantWorkspaceName,
   generatePendingInvitePass,
   getWorkspaceSyncErrorSummary,
+  isAppCheckOrAuthError,
   makeDocId,
   missingCatalogEntities,
   normalizePlantSectionTarget,
@@ -159,7 +162,7 @@ const TABS = [
   { id: "reprocess", label: "Reprocess", subtitle: "Returned feed quarantine & inventory restoration" },
   { id: "customers", label: "Customers", subtitle: "Customer directory & fulfillment summary" },
   { id: "reports", label: "Reports", subtitle: "CSV, Excel, PDF, Messenger/Email sharing, JSON backup & reset" },
-  { id: "ai_ops", label: "AI Ops", subtitle: "Gemini plant intelligence, risk alerts & supervisor assistant" },
+  { id: "ai_ops", label: "10K Agri bot", subtitle: "Intelligent Bulacan Plant diagnostics, order priorities & shift assistant" },
   { id: "team", label: "Team & Access", subtitle: "Shared workspace, invites & role permissions" },
   { id: "history", label: "History", subtitle: "Recent workspace actions & sync audit trail" }
 ];
@@ -238,6 +241,9 @@ const state = {
   aiOps: {
     analyzing: false,
     error: "",
+    cloudNotice: "",
+    engineMode: "auto",
+    showConnectPanel: false,
     insight: null,
     messages: [],
     chatSending: false,
@@ -546,15 +552,102 @@ setInterval(() => {
   }
 }, 60_000);
 
-// Firebase AI Logic (Gemini 3.8 Flash) — loaded lazily so AI initialization never blocks auth or live Firestore sync
+// 10K Agri bot Runtime (Firebase AI Logic Gemini 3.8 Flash + optional browser App Check / AI Studio Key + Live Telemetry Engine)
+const WEB_APPCHECK_STORAGE_KEY = "feedmill_web_appcheck_v1";
+const WEB_GEMINI_KEY_STORAGE_KEY = "feedmill_web_gemini_key_v1";
+
+function readWebAiConnectionConfig() {
+  try {
+    const rawAppCheck = JSON.parse(localStorage.getItem(WEB_APPCHECK_STORAGE_KEY) || "{}");
+    const geminiApiKey = String(localStorage.getItem(WEB_GEMINI_KEY_STORAGE_KEY) || "").trim();
+    return {
+      siteKey: String(rawAppCheck?.siteKey || "").trim(),
+      providerType: rawAppCheck?.providerType === "v3" ? "v3" : "enterprise",
+      debugToken: String(rawAppCheck?.debugToken || "").trim(),
+      geminiApiKey
+    };
+  } catch (_) {
+    return { siteKey: "", providerType: "enterprise", debugToken: "", geminiApiKey: "" };
+  }
+}
+
+function saveWebAiConnectionConfig({ siteKey = "", providerType = "enterprise", debugToken = "", geminiApiKey = "" }) {
+  try {
+    const cleanSite = String(siteKey || "").trim();
+    const cleanDebug = String(debugToken || "").trim();
+    const cleanKey = String(geminiApiKey || "").trim();
+    if (cleanSite || cleanDebug) {
+      localStorage.setItem(
+        WEB_APPCHECK_STORAGE_KEY,
+        JSON.stringify({ siteKey: cleanSite, providerType: providerType === "v3" ? "v3" : "enterprise", debugToken: cleanDebug })
+      );
+    } else {
+      localStorage.removeItem(WEB_APPCHECK_STORAGE_KEY);
+    }
+    if (cleanKey) {
+      localStorage.setItem(WEB_GEMINI_KEY_STORAGE_KEY, cleanKey);
+    } else {
+      localStorage.removeItem(WEB_GEMINI_KEY_STORAGE_KEY);
+    }
+  } catch (_) {}
+  aiDepsPromise = null;
+  aiAppCheckInitPromise = null;
+  aiBackendInstance = null;
+  aiInsightModel = null;
+  aiChatModel = null;
+  activeAiChat = null;
+}
+
+const AGRI_BOT_SYSTEM_PROMPT =
+  "You are 10K Agri bot, the Senior FeedMill Production, Inventory & Dispatch Strategist for 10K Agri Feeds – Bulacan Plant. " +
+  "You oversee all 4 plant sections (SAN ROQUE, PANDACAQUI, LA UNION QUAIL FEEDS, SELECTA) and all milling lines " +
+  "(MIXING/CONVEYOR, GRINDING /MIXING, GRINDING/BLOWER FAN, GRINDING/BLOWER FAN/HAMMERMILL). " +
+  "Lead immediately with a decisive verdict or direct answer, then provide concise quantitative bullets citing exact product names, " +
+  "plant sections, kg, bags, %, PO codes, DR references, dates, and BOM raw material run-out bottlenecks from the live snapshot. " +
+  "Never invent metrics not present in the snapshot.";
+
 let aiDepsPromise = null;
+let aiAppCheckInitPromise = null;
 let aiBackendInstance = null;
 let aiInsightSchemaObj = null;
 let aiInsightModel = null;
 let aiChatModel = null;
 let activeAiChat = null;
 
+async function ensureWebAppCheckIfConfigured() {
+  const cfg = readWebAiConnectionConfig();
+  if (!cfg.siteKey && !cfg.debugToken) return;
+  if (!aiAppCheckInitPromise) {
+    aiAppCheckInitPromise = (async () => {
+      if (cfg.debugToken) {
+        self.FIREBASE_APPCHECK_DEBUG_TOKEN = cfg.debugToken === "true" ? true : cfg.debugToken;
+      }
+      const { initializeAppCheck, ReCaptchaEnterpriseProvider, ReCaptchaV3Provider, CustomProvider } =
+        await import("https://www.gstatic.com/firebasejs/11.10.0/firebase-app-check.js");
+      let provider;
+      if (cfg.siteKey) {
+        provider = cfg.providerType === "v3"
+          ? new ReCaptchaV3Provider(cfg.siteKey)
+          : new ReCaptchaEnterpriseProvider(cfg.siteKey);
+      } else {
+        provider = new CustomProvider({
+          getToken: async () => ({
+            token: cfg.debugToken,
+            expireTimeMillis: Date.now() + 50 * 60 * 1000
+          })
+        });
+      }
+      initializeAppCheck(firebaseApp, { provider, isTokenAutoRefreshEnabled: true });
+    })().catch((err) => {
+      aiAppCheckInitPromise = null;
+      throw err;
+    });
+  }
+  await aiAppCheckInitPromise;
+}
+
 async function ensureAiRuntime() {
+  await ensureWebAppCheckIfConfigured();
   if (!aiDepsPromise) {
     aiDepsPromise = import("https://www.gstatic.com/firebasejs/11.10.0/firebase-ai.js");
   }
@@ -566,21 +659,30 @@ async function ensureAiRuntime() {
     aiInsightSchemaObj = Schema.object({
       properties: {
         executiveSummary: Schema.string({
-          description: "2-3 sentence operational summary of Bulacan Plant inventory, recovery, and dispatch health."
+          description: "3-sentence operational verdict for 10K Agri Feeds Bulacan Plant covering stock availability, urgent PO shortfalls, recovery rate, and immediate priority."
         }),
         stockoutAlerts: Schema.array({
           items: Schema.string(),
-          description: "Top urgent SKU stockout or open-order shortfall alerts with exact kg/bags."
+          description: "Top urgent SKU stockout or low-cover alerts with exact kg/bags and days of cover."
+        }),
+        orderPriorityAlerts: Schema.array({
+          items: Schema.string(),
+          description: "At-risk open, partial, or RUSH customer POs with customer, product, remaining bags/kg, due date, and stock shortfall."
         }),
         recoveryWarnings: Schema.array({
           items: Schema.string(),
-          description: "Production batches or SKUs showing recovery loss below 98.5% or notable variance."
+          description: "Production batches below 98.5% recovery, variance losses, or reprocess/hold bottlenecks."
+        }),
+        rawMaterialAlerts: Schema.array({
+          items: Schema.string(),
+          description: "Raw materials at Order Now / Running Low risk, run-out days, recommended restock kg, and affected BOM SKUs."
         }),
         shiftRecommendations: Schema.array({
           items: Schema.string(),
-          description: "Actionable next-shift production scheduling recommendations naming line remarks (MIXING/CONVEYOR, GRINDING /MIXING, etc.)."
+          description: "Actionable next-shift production plan naming plant section, milling line, and target bags."
         })
-      }
+      },
+      optionalProperties: ["orderPriorityAlerts", "rawMaterialAlerts"]
     });
   }
   return { getGenerativeModel, aiBackend: aiBackendInstance, aiInsightSchema: aiInsightSchemaObj };
@@ -605,16 +707,32 @@ async function getAiChatModel() {
     const { getGenerativeModel, aiBackend } = await ensureAiRuntime();
     aiChatModel = getGenerativeModel(aiBackend, {
       model: "gemini-3.8-flash",
-      systemInstruction:
-        "You are the Senior FeedMill Production & Inventory Operations Planner for 10K Agri Feeds – Bulacan Plant. " +
-        "You advise plant supervisors on inventory cover, customer order fulfillment, dispatch velocity, " +
-        "production recovery variance across SAN ROQUE, PANDACAQUI, LA UNION QUAIL FEEDS, and SELECTA lines, " +
-        "and shift scheduling (MIXING/CONVEYOR, GRINDING /MIXING, GRINDING/BLOWER FAN, GRINDING/BLOWER FAN/HAMMERMILL). " +
-        "Be concise, quantitative, practical, and ground every answer in the live Bulacan Plant data snapshot provided. " +
-        "Use kg and bags accurately. Never invent metrics not in the snapshot."
+      systemInstruction: AGRI_BOT_SYSTEM_PROMPT
     });
   }
   return aiChatModel;
+}
+
+async function callUserKeyGemini({ apiKey, contents, systemInstruction = "", jsonMode = false }) {
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const body = {
+    contents,
+    ...(systemInstruction ? { systemInstruction: { parts: [{ text: systemInstruction }] } } : {}),
+    ...(jsonMode ? { generationConfig: { responseMimeType: "application/json" } } : {})
+  };
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const msg = payload?.error?.message || `Gemini API returned HTTP ${res.status}`;
+    throw new Error(msg);
+  }
+  const text = payload?.candidates?.[0]?.content?.parts?.map((p) => p?.text || "").join("") || "";
+  if (!text.trim()) throw new Error("Gemini returned an empty response.");
+  return text;
 }
 
 function buildCurrentAiContext() {
@@ -635,81 +753,134 @@ function buildCurrentAiContext() {
     rawMaterials: state.rawMaterials,
     schedules: state.schedules
   });
+  const fullPayload = {
+    kpis,
+    summaries,
+    batches: state.batches,
+    schedules: state.schedules,
+    orders: state.orders,
+    dispatches: state.dispatches,
+    rawMaterials: state.rawMaterials,
+    boms: state.boms,
+    reprocessItems: state.reprocessItems
+  };
   return {
     summaries,
     kpis,
-    contextText: buildAiPlantContextSnapshot({
-      kpis,
-      summaries,
-      batches: state.batches,
-      schedules: state.schedules,
-      rawMaterials: state.rawMaterials,
-      boms: state.boms
-    })
+    fullPayload,
+    contextText: buildAiPlantContextSnapshot(fullPayload)
+  };
+}
+
+function normalizeParsedInsight(parsed, engineMode = "gemini") {
+  return {
+    executiveSummary: String(parsed?.executiveSummary || "Analysis complete."),
+    stockoutAlerts: Array.isArray(parsed?.stockoutAlerts) ? parsed.stockoutAlerts.filter(Boolean) : [],
+    orderPriorityAlerts: Array.isArray(parsed?.orderPriorityAlerts) ? parsed.orderPriorityAlerts.filter(Boolean) : [],
+    recoveryWarnings: Array.isArray(parsed?.recoveryWarnings) ? parsed.recoveryWarnings.filter(Boolean) : [],
+    rawMaterialAlerts: Array.isArray(parsed?.rawMaterialAlerts) ? parsed.rawMaterialAlerts.filter(Boolean) : [],
+    shiftRecommendations: Array.isArray(parsed?.shiftRecommendations) ? parsed.shiftRecommendations.filter(Boolean) : [],
+    engineMode
   };
 }
 
 async function runAiPlantAnalysis() {
   if (!state.user || state.aiOps.analyzing) return;
-  const { summaries, contextText } = buildCurrentAiContext();
+  const { summaries, fullPayload, contextText } = buildCurrentAiContext();
+  const connCfg = readWebAiConnectionConfig();
   state.aiOps = {
     ...state.aiOps,
     analyzing: true,
-    error: ""
+    error: "",
+    cloudNotice: ""
   };
   render();
 
   logBreadcrumb({
     category: "AI Ops",
-    action: "Requested Gemini Plant Analysis",
-    details: `Submitted ${summaries.length} SKUs, ${state.batches.length} batches, ${state.schedules.length} schedules`,
-    screenTab: "AI Ops",
-    entityRef: "AI Analysis",
+    action: "Requested 10K Agri bot Plant Analysis",
+    details: `Submitted ${summaries.length} SKUs, ${state.orders.length} orders, ${state.batches.length} batches, ${state.schedules.length} schedules`,
+    screenTab: "10K Agri bot",
+    entityRef: "10K Agri bot Analysis",
     severity: "Info"
   });
 
   try {
-    const prompt = `Analyze this live 10K Agri Feeds – Bulacan Plant snapshot and produce a structured operational assessment:\n${contextText}`;
-    const model = await getAiInsightModel();
-    const result = await model.generateContent(prompt);
-    const rawText = result?.response?.text?.() || "";
-    if (!rawText.trim()) throw new Error("Gemini returned an empty response.");
-    const parsed = JSON.parse(rawText);
-    const insight = {
-      executiveSummary: String(parsed.executiveSummary || "Analysis complete."),
-      stockoutAlerts: Array.isArray(parsed.stockoutAlerts) ? parsed.stockoutAlerts.filter(Boolean) : [],
-      recoveryWarnings: Array.isArray(parsed.recoveryWarnings) ? parsed.recoveryWarnings.filter(Boolean) : [],
-      shiftRecommendations: Array.isArray(parsed.shiftRecommendations) ? parsed.shiftRecommendations.filter(Boolean) : []
-    };
+    const prompt =
+      `Analyze this complete live 10K Agri Feeds – Bulacan Plant telemetry snapshot and return JSON with keys ` +
+      `executiveSummary, stockoutAlerts, orderPriorityAlerts, recoveryWarnings, rawMaterialAlerts, shiftRecommendations:\n${contextText}`;
+
+    let insight;
+    if (connCfg.geminiApiKey) {
+      const rawText = await callUserKeyGemini({
+        apiKey: connCfg.geminiApiKey,
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        systemInstruction: AGRI_BOT_SYSTEM_PROMPT,
+        jsonMode: true
+      });
+      insight = normalizeParsedInsight(JSON.parse(rawText), "gemini_key");
+    } else {
+      const model = await getAiInsightModel();
+      const result = await model.generateContent(prompt);
+      const rawText = result?.response?.text?.() || "";
+      if (!rawText.trim()) throw new Error("10K Agri bot received an empty response from Gemini.");
+      insight = normalizeParsedInsight(JSON.parse(rawText), "gemini");
+    }
+
     state.aiOps = {
       ...state.aiOps,
       analyzing: false,
       error: "",
+      cloudNotice: "",
+      engineMode: insight.engineMode,
       insight
     };
     logBreadcrumb({
       category: "AI Ops",
-      action: "Gemini Plant Analysis Completed",
-      details: `${insight.stockoutAlerts.length} stockout alerts • ${insight.shiftRecommendations.length} shift recommendations`,
-      screenTab: "AI Ops",
-      entityRef: "AI Analysis",
+      action: "10K Agri bot Plant Analysis Completed",
+      details: `${insight.stockoutAlerts.length} stockout alerts • ${insight.orderPriorityAlerts.length} order alerts • ${insight.shiftRecommendations.length} shift recommendations`,
+      screenTab: "10K Agri bot",
+      entityRef: "10K Agri bot Analysis",
       severity: "Success"
     });
   } catch (err) {
-    const msg = err?.message || "Gemini analysis failed.";
-    state.aiOps = {
-      ...state.aiOps,
-      analyzing: false,
-      error: msg
-    };
-    logBreadcrumb({
-      category: "AI Ops",
-      action: "Gemini Plant Analysis Failed",
-      details: msg,
-      screenTab: "AI Ops",
-      entityRef: "AI Analysis",
-      severity: "Error"
-    });
+    const msg = err?.message || "10K Agri bot analysis failed.";
+    if (isAppCheckOrAuthError(err)) {
+      const localInsight = buildLocalAgriBotInsight(fullPayload);
+      state.aiOps = {
+        ...state.aiOps,
+        analyzing: false,
+        error: "",
+        engineMode: "telemetry",
+        cloudNotice:
+          `Cloud Gemini on Web returned App Check attestation error (${msg}). ` +
+          `Running 10K Agri bot Live Telemetry Diagnostics directly from your synced Firestore workspace. ` +
+          `Click "Connect Cloud AI" to add a Web App Check token/site key or AI Studio API key.`,
+        insight: localInsight
+      };
+      logBreadcrumb({
+        category: "AI Ops",
+        action: "10K Agri bot Live Telemetry Analysis",
+        details: "Web App Check unavailable; computed live Firestore telemetry diagnostics",
+        screenTab: "10K Agri bot",
+        entityRef: "10K Agri bot Analysis",
+        severity: "Warning"
+      });
+    } else {
+      state.aiOps = {
+        ...state.aiOps,
+        analyzing: false,
+        error: msg
+      };
+      logBreadcrumb({
+        category: "AI Ops",
+        action: "10K Agri bot Plant Analysis Failed",
+        details: msg,
+        screenTab: "10K Agri bot",
+        entityRef: "10K Agri bot Analysis",
+        severity: "Error"
+      });
+    }
   }
   render();
 }
@@ -719,6 +890,7 @@ async function sendAiChatMessage(rawPrompt) {
   if (!trimmed || state.aiOps.chatSending || !state.user) return;
   const userMsgId = makeDocId("msg_u");
   const botMsgId = makeDocId("msg_a");
+  const connCfg = readWebAiConnectionConfig();
 
   state.aiOps = {
     ...state.aiOps,
@@ -734,73 +906,126 @@ async function sendAiChatMessage(rawPrompt) {
 
   logBreadcrumb({
     category: "AI Ops",
-    action: "Sent AI Operations Prompt",
+    action: "Sent 10K Agri bot Prompt",
     details: trimmed.slice(0, 200),
-    screenTab: "AI Ops",
-    entityRef: "Gemini Chat",
+    screenTab: "10K Agri bot",
+    entityRef: "10K Agri bot",
     severity: "Info"
   });
 
+  const { fullPayload, contextText } = buildCurrentAiContext();
+
   try {
-    if (!activeAiChat) {
-      const chatModel = await getAiChatModel();
-      activeAiChat = chatModel.startChat();
-    }
-    const { contextText } = buildCurrentAiContext();
-    const fullPrompt = `[LIVE BULACAN PLANT SNAPSHOT]\n${contextText}\n\n[OPERATOR QUESTION]\n${trimmed}`;
-    const streamResult = await activeAiChat.sendMessageStream(fullPrompt);
     let accumulated = "";
-    for await (const chunk of streamResult.stream) {
-      const piece = chunk?.text?.() || "";
-      if (piece) {
-        accumulated += piece;
-        state.aiOps.messages = state.aiOps.messages.map((m) =>
-          m.id === botMsgId ? { ...m, text: accumulated, isStreaming: true } : m
-        );
-        const feedEl = document.getElementById("ai-chat-feed");
-        if (feedEl) {
-          const bubbles = feedEl.querySelectorAll(".ai-bubble");
-          const lastBubble = bubbles[bubbles.length - 1];
-          if (lastBubble) {
-            lastBubble.textContent = `${accumulated} ▌`;
-            feedEl.scrollTop = feedEl.scrollHeight;
+    let usedMode = "gemini";
+
+    if (connCfg.geminiApiKey) {
+      usedMode = "gemini_key";
+      const priorTurns = state.aiOps.messages
+        .filter((m) => m.id !== userMsgId && m.id !== botMsgId && m.text && !m.text.startsWith("Error "))
+        .slice(-8)
+        .map((m) => ({
+          role: m.isUser ? "user" : "model",
+          parts: [{ text: m.text }]
+        }));
+      priorTurns.push({
+        role: "user",
+        parts: [{ text: `[LIVE BULACAN PLANT TELEMETRY SNAPSHOT]\n${contextText}\n\n[OPERATOR QUESTION]\n${trimmed}` }]
+      });
+      accumulated = await callUserKeyGemini({
+        apiKey: connCfg.geminiApiKey,
+        contents: priorTurns,
+        systemInstruction: AGRI_BOT_SYSTEM_PROMPT,
+        jsonMode: false
+      });
+    } else {
+      if (!activeAiChat) {
+        const chatModel = await getAiChatModel();
+        activeAiChat = chatModel.startChat();
+      }
+      const fullPrompt = `[LIVE BULACAN PLANT TELEMETRY SNAPSHOT]\n${contextText}\n\n[OPERATOR QUESTION]\n${trimmed}`;
+      const streamResult = await activeAiChat.sendMessageStream(fullPrompt);
+      for await (const chunk of streamResult.stream) {
+        const piece = chunk?.text?.() || "";
+        if (piece) {
+          accumulated += piece;
+          state.aiOps.messages = state.aiOps.messages.map((m) =>
+            m.id === botMsgId ? { ...m, text: accumulated, isStreaming: true } : m
+          );
+          const feedEl = document.getElementById("ai-chat-feed");
+          if (feedEl) {
+            const bubbles = feedEl.querySelectorAll(".ai-bubble");
+            const lastBubble = bubbles[bubbles.length - 1];
+            if (lastBubble) {
+              lastBubble.textContent = `${accumulated} ▌`;
+              feedEl.scrollTop = feedEl.scrollHeight;
+            }
           }
         }
       }
+      if (!accumulated.trim()) {
+        const awaited = await streamResult.response;
+        accumulated = awaited?.text?.() || "";
+      }
+      if (!accumulated.trim()) {
+        throw new Error("10K Agri bot received an empty response from Gemini.");
+      }
     }
-    if (!accumulated.trim()) {
-      const awaited = await streamResult.response;
-      accumulated = awaited?.text?.() || "";
-    }
-    if (!accumulated.trim()) {
-      throw new Error("Gemini returned an empty response.");
-    }
-    state.aiOps.messages = state.aiOps.messages.map((m) =>
-      m.id === botMsgId ? { ...m, text: accumulated, isStreaming: false } : m
-    );
+
+    state.aiOps = {
+      ...state.aiOps,
+      engineMode: usedMode,
+      cloudNotice: "",
+      messages: state.aiOps.messages.map((m) =>
+        m.id === botMsgId ? { ...m, text: accumulated, isStreaming: false } : m
+      )
+    };
     logBreadcrumb({
       category: "AI Ops",
-      action: "AI Assistant Response Received",
+      action: "10K Agri bot Response Received",
       details: `Responded (${accumulated.length} chars) to: ${trimmed.slice(0, 80)}`,
-      screenTab: "AI Ops",
-      entityRef: "Gemini Chat",
+      screenTab: "10K Agri bot",
+      entityRef: "10K Agri bot",
       severity: "Success"
     });
   } catch (err) {
-    const errText = err?.message || "Failed to contact Gemini AI.";
-    state.aiOps.messages = state.aiOps.messages.map((m) =>
-      m.id === botMsgId
-        ? { ...m, text: `Error contacting Gemini AI: ${errText}`, isStreaming: false }
-        : m
-    );
-    logBreadcrumb({
-      category: "AI Ops",
-      action: "AI Assistant Failed",
-      details: errText,
-      screenTab: "AI Ops",
-      entityRef: "Gemini Chat",
-      severity: "Error"
-    });
+    const errText = err?.message || "Failed to contact 10K Agri bot.";
+    if (isAppCheckOrAuthError(err)) {
+      const localReply = answerLocalAgriBotQuestion(trimmed, fullPayload);
+      state.aiOps = {
+        ...state.aiOps,
+        engineMode: "telemetry",
+        cloudNotice:
+          `Cloud Gemini on Web returned App Check attestation error (${errText}). ` +
+          `10K Agri bot answered using Live Telemetry Diagnostics from your synced Firestore workspace. ` +
+          `Click "Connect Cloud AI" to enable Cloud Gemini on Web.`,
+        messages: state.aiOps.messages.map((m) =>
+          m.id === botMsgId ? { ...m, text: localReply, isStreaming: false } : m
+        )
+      };
+      logBreadcrumb({
+        category: "AI Ops",
+        action: "10K Agri bot Answered via Live Telemetry",
+        details: `Answered "${trimmed.slice(0, 60)}" from live Firestore telemetry`,
+        screenTab: "10K Agri bot",
+        entityRef: "10K Agri bot",
+        severity: "Warning"
+      });
+    } else {
+      state.aiOps.messages = state.aiOps.messages.map((m) =>
+        m.id === botMsgId
+          ? { ...m, text: `Error contacting 10K Agri bot (Gemini AI): ${errText}`, isStreaming: false }
+          : m
+      );
+      logBreadcrumb({
+        category: "AI Ops",
+        action: "10K Agri bot Request Failed",
+        details: errText,
+        screenTab: "10K Agri bot",
+        entityRef: "10K Agri bot",
+        severity: "Error"
+      });
+    }
   } finally {
     state.aiOps.chatSending = false;
     render();
@@ -2474,7 +2699,7 @@ function render() {
   } else if (state.activeTab === "reports") {
     viewRoot.innerHTML = renderReportsTab(state, summaries, activeRole);
   } else if (state.activeTab === "ai_ops") {
-    viewRoot.innerHTML = renderAiOpsTab(state, summaries, kpis);
+    viewRoot.innerHTML = renderAiOpsTab(state, summaries, kpis, readWebAiConnectionConfig());
   } else if (state.activeTab === "team") {
     viewRoot.innerHTML = renderTeamTab(state, activeRole, {
       isLocal: isLocalOrigin(),
@@ -2981,7 +3206,7 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
     };
   }
 
-  // AI Ops actions
+  // 10K Agri bot actions
   const aiAnalyzeBtn = document.getElementById("ai-analyze-btn");
   if (aiAnalyzeBtn) {
     aiAnalyzeBtn.onclick = () => runAiPlantAnalysis();
@@ -2990,6 +3215,38 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
   const aiClearBtn = document.getElementById("ai-clear-chat-btn");
   if (aiClearBtn) {
     aiClearBtn.onclick = () => resetAiChat();
+  }
+
+  const aiConnectToggleBtn = document.getElementById("ai-connect-toggle-btn");
+  if (aiConnectToggleBtn) {
+    aiConnectToggleBtn.onclick = () => {
+      state.aiOps = { ...state.aiOps, showConnectPanel: !state.aiOps.showConnectPanel };
+      render();
+    };
+  }
+
+  const aiSaveConnBtn = document.getElementById("ai-save-connect-btn");
+  if (aiSaveConnBtn) {
+    aiSaveConnBtn.onclick = () => {
+      const geminiApiKey = document.getElementById("ai-conn-api-key")?.value || "";
+      const siteKey = document.getElementById("ai-conn-site-key")?.value || "";
+      const debugToken = document.getElementById("ai-conn-debug-token")?.value || "";
+      const providerType = document.getElementById("ai-conn-provider-type")?.value || "enterprise";
+      saveWebAiConnectionConfig({ siteKey, providerType, debugToken, geminiApiKey });
+      state.aiOps = { ...state.aiOps, showConnectPanel: false, cloudNotice: "", error: "" };
+      showToast("Saved 10K Agri bot cloud AI settings in this browser.");
+      render();
+    };
+  }
+
+  const aiClearConnBtn = document.getElementById("ai-clear-connect-btn");
+  if (aiClearConnBtn) {
+    aiClearConnBtn.onclick = () => {
+      saveWebAiConnectionConfig({ siteKey: "", providerType: "enterprise", debugToken: "", geminiApiKey: "" });
+      state.aiOps = { ...state.aiOps, showConnectPanel: false, cloudNotice: "", error: "", engineMode: "auto" };
+      showToast("Cleared saved browser cloud AI keys.");
+      render();
+    };
   }
 
   viewRoot.querySelectorAll("[data-ai-quick-prompt]").forEach((btn) => {

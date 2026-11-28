@@ -92,6 +92,7 @@ import com.example.domain.DEFAULT_INVITE_WEB_BASE_URL
 import com.example.domain.PLANT_SCOPE_ALL
 import com.example.domain.PLANT_SCOPE_OPTIONS
 import com.example.domain.PendingInvitePass
+import com.example.domain.buildAndroidInviteDeepLink
 import com.example.domain.buildPlantWorkspaceInviteLink
 import com.example.domain.buildWorkspaceInviteCode
 import com.example.domain.extractPlantFromWorkspaceName
@@ -115,7 +116,7 @@ import com.example.ui.theme.StatusInProgress
 
 private const val GMAIL_PACKAGE = "com.google.android.gm"
 const val APP_SHARED_WEB_URL = DEFAULT_INVITE_WEB_BASE_URL
-const val WEB_PORTAL_URL = "https://gen-lang-client-0966719090.web.app"
+const val WEB_PORTAL_URL = APP_SHARED_WEB_URL
 
 enum class InviteDeliveryMode(
     val title: String,
@@ -214,6 +215,14 @@ fun buildWorkspaceInviteEmailContent(
         plantSection = resolvedPlant,
         inviteCode = resolvedCode
     )
+    val androidDeepLink = buildAndroidInviteDeepLink(
+        workspaceOwnerId = workspaceOwnerId,
+        recipientEmail = cleanRecipient,
+        role = role,
+        inviteId = inviteId,
+        plantSection = resolvedPlant,
+        inviteCode = resolvedCode
+    )
     val subject = "Invitation to join $resolvedWorkspaceName (10K Agri Ops) as ${role.label}"
     val body = buildString {
         appendLine("Hi $greetingName,")
@@ -233,6 +242,9 @@ fun buildWorkspaceInviteEmailContent(
         appendLine()
         appendLine("Open your invitation link:")
         appendLine(inviteLink)
+        appendLine()
+        appendLine("Direct Android App Link:")
+        appendLine(androidDeepLink)
         appendLine()
         appendLine("How to accept your invite:")
         appendLine("1. Tap the invite link above (or paste the Invitation Code in Team & Access).")
@@ -1055,7 +1067,7 @@ fun TeamAccessScreen(
                             )
                         }
                         Text(
-                            text = "Open 10K Agri Ops in any computer browser synced live with this All Plants database. Use the AI Studio web link right now, or publish the dedicated Firebase Hosting web app once with: firebase deploy --only hosting",
+                            text = "Open 10K Agri Ops in any computer or mobile browser using the live AI Studio Shared App link synced with this workspace.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1069,12 +1081,7 @@ fun TeamAccessScreen(
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
-                                    text = "Live Browser Link: $APP_SHARED_WEB_URL",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "Dedicated Website Portal: $WEB_PORTAL_URL",
+                                    text = "Live Shared Link: $APP_SHARED_WEB_URL",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -1092,8 +1099,8 @@ fun TeamAccessScreen(
                                         }
                                         context.startActivity(browserIntent)
                                     } catch (_: Exception) {
-                                        val copied = copyReportTextToClipboard(context, "10K Agri Ops Computer Link", APP_SHARED_WEB_URL)
-                                        onShowMessage(if (copied) "Computer link copied to clipboard." else "Unable to open browser.")
+                                        val copied = copyReportTextToClipboard(context, "10K Agri Ops Live Link", APP_SHARED_WEB_URL)
+                                        onShowMessage(if (copied) "Live link copied to clipboard." else "Unable to open browser.")
                                     }
                                 },
                                 shape = RoundedCornerShape(10.dp),
@@ -1107,8 +1114,8 @@ fun TeamAccessScreen(
                             }
                             OutlinedButton(
                                 onClick = {
-                                    val copied = copyReportTextToClipboard(context, "10K Agri Ops Website URL", WEB_PORTAL_URL)
-                                    onShowMessage(if (copied) "Website Portal URL copied: $WEB_PORTAL_URL" else "Unable to copy URL.")
+                                    val copied = copyReportTextToClipboard(context, "10K Agri Ops Shared Link", APP_SHARED_WEB_URL)
+                                    onShowMessage(if (copied) "Shared link copied: $APP_SHARED_WEB_URL" else "Unable to copy URL.")
                                 },
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
@@ -1117,7 +1124,7 @@ fun TeamAccessScreen(
                             ) {
                                 Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Copy Website URL")
+                                Text("Copy Live Link")
                             }
                         }
                     }

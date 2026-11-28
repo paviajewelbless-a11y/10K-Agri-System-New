@@ -243,7 +243,7 @@ class FeedMillViewModel(
             ChatMessage(
                 id = "welcome",
                 isUser = false,
-                text = "Hello! I'm your Bulacan Plant Operations Assistant. Ask me about stockout risks, October recovery variance, customer order priorities, or next-shift line scheduling."
+                text = "Hello! I'm 10K Agri bot for 10K Agri Feeds – Bulacan Plant. Ask me about stockout risks, urgent customer orders, raw material shortages, recovery variance, or next-shift line scheduling."
             )
         )
     )
@@ -3750,10 +3750,10 @@ class FeedMillViewModel(
         logBreadcrumb(
             actor = BreadcrumbActor.USER,
             category = BreadcrumbCategory.AI_OPS,
-            action = "Requested Gemini Plant Analysis",
-            details = "Submitted ${state.summaries.size} SKUs, ${state.batches.size} batches, ${state.schedules.size} schedules",
-            screenTab = "AI Ops",
-            entityRef = "AI Analysis",
+            action = "Requested 10K Agri bot Plant Analysis",
+            details = "Submitted ${state.summaries.size} SKUs, ${state.orders.size} orders, ${state.batches.size} batches, ${state.schedules.size} schedules",
+            screenTab = "10K Agri bot",
+            entityRef = "10K Agri bot Analysis",
             severity = BreadcrumbSeverity.INFO
         )
         viewModelScope.launch {
@@ -3762,28 +3762,33 @@ class FeedMillViewModel(
                 kpis = state.kpis,
                 summaries = state.summaries,
                 batches = state.batches,
-                schedules = state.schedules
+                schedules = state.schedules,
+                orders = state.orders,
+                dispatches = state.dispatches,
+                rawMaterialProjections = state.rawMaterialProjections,
+                boms = state.boms,
+                reprocessItems = state.reprocessItems
             ).onSuccess { insight ->
                 _aiInsightState.value = AiInsightState.Success(insight)
                 logBreadcrumb(
                     actor = BreadcrumbActor.SYSTEM,
                     category = BreadcrumbCategory.AI_OPS,
-                    action = "Gemini Plant Analysis Completed",
-                    details = "${insight.stockoutAlerts.size} stockout alerts • ${insight.shiftRecommendations.size} shift recommendations",
-                    screenTab = "AI Ops",
-                    entityRef = "AI Analysis",
+                    action = "10K Agri bot Plant Analysis Completed",
+                    details = "${insight.stockoutAlerts.size} stockout alerts • ${insight.orderPriorityAlerts.size} order alerts • ${insight.shiftRecommendations.size} shift recommendations",
+                    screenTab = "10K Agri bot",
+                    entityRef = "10K Agri bot Analysis",
                     severity = BreadcrumbSeverity.SUCCESS
                 )
             }.onFailure { err ->
-                val errMsg = err.localizedMessage ?: "Gemini analysis failed."
+                val errMsg = err.localizedMessage ?: "10K Agri bot analysis failed."
                 _aiInsightState.value = AiInsightState.Error(errMsg)
                 logBreadcrumb(
                     actor = BreadcrumbActor.SYSTEM,
                     category = BreadcrumbCategory.AI_OPS,
-                    action = "Gemini Plant Analysis Failed",
+                    action = "10K Agri bot Plant Analysis Failed",
                     details = errMsg,
-                    screenTab = "AI Ops",
-                    entityRef = "AI Analysis",
+                    screenTab = "10K Agri bot",
+                    entityRef = "10K Agri bot Analysis",
                     severity = BreadcrumbSeverity.ERROR
                 )
             }
@@ -3806,10 +3811,10 @@ class FeedMillViewModel(
         logBreadcrumb(
             actor = BreadcrumbActor.USER,
             category = BreadcrumbCategory.AI_OPS,
-            action = "Sent AI Operations Prompt",
+            action = "Sent 10K Agri bot Prompt",
             details = trimmed,
-            screenTab = "AI Ops",
-            entityRef = "Gemini Chat",
+            screenTab = "10K Agri bot",
+            entityRef = "10K Agri bot",
             severity = BreadcrumbSeverity.INFO
         )
 
@@ -3821,7 +3826,12 @@ class FeedMillViewModel(
                     kpis = state.kpis,
                     summaries = state.summaries,
                     batches = state.batches,
-                    schedules = state.schedules
+                    schedules = state.schedules,
+                    orders = state.orders,
+                    dispatches = state.dispatches,
+                    rawMaterialProjections = state.rawMaterialProjections,
+                    boms = state.boms,
+                    reprocessItems = state.reprocessItems
                 ).collect { partial ->
                     finalResponse = partial
                     _chatMessages.value = _chatMessages.value.map { msg ->
@@ -3834,10 +3844,10 @@ class FeedMillViewModel(
                 logBreadcrumb(
                     actor = BreadcrumbActor.SYSTEM,
                     category = BreadcrumbCategory.AI_OPS,
-                    action = "AI Assistant Response Received",
+                    action = "10K Agri bot Response Received",
                     details = "Responded (${finalResponse.length} chars) to: ${trimmed.take(80)}",
-                    screenTab = "AI Ops",
-                    entityRef = "Gemini Chat",
+                    screenTab = "10K Agri bot",
+                    entityRef = "10K Agri bot",
                     severity = BreadcrumbSeverity.SUCCESS
                 )
             } catch (e: TimeoutCancellationException) {
@@ -3845,7 +3855,7 @@ class FeedMillViewModel(
                 _chatMessages.value = _chatMessages.value.map { msg ->
                     if (msg.id == botMsgId) {
                         msg.copy(
-                            text = "Request timed out after 60 seconds. Please try a shorter question.",
+                            text = "10K Agri bot timed out after 60 seconds. Please try a shorter question.",
                             isStreaming = false
                         )
                     } else msg
@@ -3853,10 +3863,10 @@ class FeedMillViewModel(
                 logBreadcrumb(
                     actor = BreadcrumbActor.SYSTEM,
                     category = BreadcrumbCategory.AI_OPS,
-                    action = "AI Assistant Timed Out",
+                    action = "10K Agri bot Timed Out",
                     details = "Prompt timed out after 60s: ${trimmed.take(80)}",
-                    screenTab = "AI Ops",
-                    entityRef = "Gemini Chat",
+                    screenTab = "10K Agri bot",
+                    entityRef = "10K Agri bot",
                     severity = BreadcrumbSeverity.ERROR
                 )
             } catch (e: CancellationException) {
@@ -3866,7 +3876,7 @@ class FeedMillViewModel(
                 _chatMessages.value = _chatMessages.value.map { msg ->
                     if (msg.id == botMsgId) {
                         msg.copy(
-                            text = "Error contacting Gemini AI: ${e.localizedMessage ?: "Please check App Check and connectivity."}",
+                            text = "Error contacting 10K Agri bot (Gemini AI): ${e.localizedMessage ?: "Please check App Check and connectivity."}",
                             isStreaming = false
                         )
                     } else msg
@@ -3874,10 +3884,10 @@ class FeedMillViewModel(
                 logBreadcrumb(
                     actor = BreadcrumbActor.SYSTEM,
                     category = BreadcrumbCategory.AI_OPS,
-                    action = "AI Assistant Request Failed",
+                    action = "10K Agri bot Request Failed",
                     details = e.localizedMessage ?: "App Check / connectivity error",
-                    screenTab = "AI Ops",
-                    entityRef = "Gemini Chat",
+                    screenTab = "10K Agri bot",
+                    entityRef = "10K Agri bot",
                     severity = BreadcrumbSeverity.ERROR
                 )
             } finally {
@@ -3892,16 +3902,16 @@ class FeedMillViewModel(
             ChatMessage(
                 id = "welcome_${System.currentTimeMillis()}",
                 isUser = false,
-                text = "Conversation cleared. Ask me anything about 10K Agri Feeds – Bulacan Plant stock, dispatches, orders, or recovery."
+                text = "Conversation cleared. Ask 10K Agri bot anything about Bulacan Plant stock, rush orders, raw material cover, recovery, or shift plans."
             )
         )
         logBreadcrumb(
             actor = BreadcrumbActor.USER,
             category = BreadcrumbCategory.AI_OPS,
-            action = "Cleared AI Chat History",
-            details = "Reset Gemini Operations conversation session",
-            screenTab = "AI Ops",
-            entityRef = "Gemini Chat",
+            action = "Cleared 10K Agri bot History",
+            details = "Reset 10K Agri bot conversation session",
+            screenTab = "10K Agri bot",
+            entityRef = "10K Agri bot",
             severity = BreadcrumbSeverity.INFO
         )
     }

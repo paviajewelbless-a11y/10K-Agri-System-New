@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.domain.InviteQrCodeGenerator
 import com.example.domain.PLANT_SCOPE_ALL
 import com.example.domain.buildInviteDocIdDeterministic
 import com.example.domain.buildPlantWorkspaceInviteLink
@@ -80,8 +81,10 @@ class WorkspaceInviteHelperTest {
         assertEquals("shiftlead@gmail.com", pass.memberEmail)
         assertEquals("Shift Lead", pass.memberDisplayName)
         assertTrue(Regex("^10K-SRQ-[0-9A-F]{6}$").matches(pass.inviteCode))
+        assertTrue(pass.androidDeepLink.startsWith("feedmillops://invite?"))
         assertTrue(pass.shareText.contains(pass.inviteCode))
         assertTrue(pass.shareText.contains(pass.inviteLink))
+        assertTrue(pass.shareText.contains(pass.androidDeepLink))
         assertTrue(pass.shareText.contains("SAN ROQUE"))
 
         val parsed = parseInviteQueryParams(pass.inviteLink)
@@ -111,6 +114,11 @@ class WorkspaceInviteHelperTest {
         assertNotNull(byLink)
         assertEquals(pass.inviteId, byLink?.invite?.id)
         assertEquals("SAN ROQUE", byLink?.plantSection)
+
+        val byDeepLink = findMatchingInviteByCodeOrLink(listOf(storedInvite), pass.androidDeepLink)
+        assertNotNull(byDeepLink)
+        assertEquals(pass.inviteId, byDeepLink?.invite?.id)
+        assertEquals("SAN ROQUE", byDeepLink?.plantSection)
 
         val byId = findMatchingInviteByCodeOrLink(listOf(storedInvite), pass.inviteId)
         assertNotNull(byId)
@@ -193,5 +201,30 @@ class WorkspaceInviteHelperTest {
             personalUid = "uid_me"
         )
         assertEquals("uid_me", backToOwn?.workspaceOwnerId)
+    }
+
+    @Test
+    fun `encodeInviteQrMatrix generates unique valid QR matrix per invitation link`() {
+        val passA = generatePendingInvitePass(
+            ownerId = "owner_1",
+            memberEmail = "alpha@gmail.com",
+            plantSection = "SAN ROQUE",
+            role = WorkspaceRole.OPERATOR
+        )
+        val passB = generatePendingInvitePass(
+            ownerId = "owner_1",
+            memberEmail = "beta@gmail.com",
+            plantSection = "SELECTA",
+            role = WorkspaceRole.VIEWER
+        )
+
+        val matrixA = InviteQrCodeGenerator.encodeInviteQrMatrix(passA.inviteLink, sizePx = 128)
+        val matrixB = InviteQrCodeGenerator.encodeInviteQrMatrix(passB.inviteLink, sizePx = 128)
+
+        assertTrue(matrixA.size >= 128)
+        assertEquals(matrixA.size * matrixA.size, matrixA.modules.size)
+        assertTrue(matrixA.modules.any { it })
+        assertTrue(matrixA.modules.any { !it })
+        assertTrue(matrixA != matrixB)
     }
 }
