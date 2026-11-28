@@ -9,7 +9,9 @@ import com.example.data.PlantRepository
 import com.example.data.local.FeedInventoryLevelEntity
 import com.example.data.local.FeedInventoryRepository
 import com.example.domain.OperationsCalculator
+import com.example.domain.PLANT_SCOPE_ALL
 import com.example.domain.ReportExporter
+import com.example.domain.formatPlantWorkspaceName
 import com.example.model.AiPlantInsight
 import com.example.model.BomIngredientLine
 import com.example.model.BreadcrumbActor
@@ -319,26 +321,28 @@ class FeedMillViewModel(
         memberDisplayName: String,
         role: WorkspaceRole,
         ownerEmail: String = "",
+        plantSection: String = PLANT_SCOPE_ALL,
         onSaved: (String) -> Unit = {}
     ) {
         if (!requireAdminPermission("invite team members")) return
         viewModelScope.launch {
             val resolvedOwnerEmail = ownerEmail.ifBlank { if (isWorkspaceOwner) signedInEmail else "" }
+            val resolvedWorkspaceName = formatPlantWorkspaceName(plantSection)
             repository.inviteWorkspaceMember(
                 workspaceOwnerId = currentUserId,
-                workspaceName = "Bulacan Plant",
+                workspaceName = resolvedWorkspaceName,
                 ownerEmail = resolvedOwnerEmail,
                 memberEmail = memberEmail,
                 memberDisplayName = memberDisplayName,
                 role = role
             ).onSuccess { inviteId ->
                 val cleanEmail = memberEmail.trim().lowercase()
-                _snackbarMessage.value = "Invited $cleanEmail as ${role.label}."
+                _snackbarMessage.value = "Invited $cleanEmail ($resolvedWorkspaceName) as ${role.label}."
                 logBreadcrumb(
                     actor = BreadcrumbActor.USER,
                     category = BreadcrumbCategory.SYSTEM,
                     action = "Invited Team Member ($cleanEmail)",
-                    details = "Assigned role: ${role.label}",
+                    details = "Workspace: $resolvedWorkspaceName • Role: ${role.label}",
                     screenTab = "Team",
                     entityRef = cleanEmail,
                     severity = BreadcrumbSeverity.SUCCESS

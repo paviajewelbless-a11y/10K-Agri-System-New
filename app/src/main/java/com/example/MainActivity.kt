@@ -195,6 +195,7 @@ import com.example.ui.components.ScheduleDraftSeed
 import com.example.ui.components.ScheduleRunDialog
 import com.example.ui.components.SelectiveResetDialog
 import com.example.ui.components.SkuEditorDialog
+import com.example.ui.components.WorkspaceQuickSwitchDropdown
 import com.example.ui.components.desktopPointerHand
 import kotlin.math.ceil
 import kotlin.math.max
@@ -233,6 +234,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private val openRawMaterialsTrigger = MutableStateFlow(false)
     private val openTeamTrigger = MutableStateFlow(false)
+    private val incomingInvitePrefillTrigger = MutableStateFlow("")
 
     private fun handleIncomingNavigationIntent(incomingIntent: Intent?) {
         if (incomingIntent == null) return
@@ -248,9 +250,11 @@ class MainActivity : ComponentActivity() {
                 uri.host.equals("invite", ignoreCase = true)
             val hasInviteQuery = uri.getQueryParameter("action") == "team_invite" ||
                 !uri.getQueryParameter("invite").isNullOrBlank() ||
+                !uri.getQueryParameter("code").isNullOrBlank() ||
                 !uri.getQueryParameter("workspace").isNullOrBlank() ||
                 uri.path?.startsWith("/invite") == true
             if (isInviteDeepLink || hasInviteQuery) {
+                incomingInvitePrefillTrigger.value = uri.toString()
                 openTeamTrigger.value = true
             }
         }
@@ -270,6 +274,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val openRawRequested by openRawMaterialsTrigger.collectAsStateWithLifecycle()
             val openTeamRequested by openTeamTrigger.collectAsStateWithLifecycle()
+            val incomingInvitePrefill by incomingInvitePrefillTrigger.collectAsStateWithLifecycle()
             FeedMillTheme {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
@@ -279,7 +284,9 @@ class MainActivity : ComponentActivity() {
                         openRawMaterialsRequested = openRawRequested,
                         onConsumeOpenRawMaterials = { openRawMaterialsTrigger.value = false },
                         openTeamRequested = openTeamRequested,
-                        onConsumeOpenTeam = { openTeamTrigger.value = false }
+                        onConsumeOpenTeam = { openTeamTrigger.value = false },
+                        incomingInvitePrefill = incomingInvitePrefill,
+                        onClearIncomingInvitePrefill = { incomingInvitePrefillTrigger.value = "" }
                     )
                 }
             }
@@ -387,7 +394,9 @@ fun AppNavigation(
     openRawMaterialsRequested: Boolean = false,
     onConsumeOpenRawMaterials: () -> Unit = {},
     openTeamRequested: Boolean = false,
-    onConsumeOpenTeam: () -> Unit = {}
+    onConsumeOpenTeam: () -> Unit = {},
+    incomingInvitePrefill: String = "",
+    onClearIncomingInvitePrefill: () -> Unit = {}
 ) {
     val auth = remember { Firebase.auth }
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
@@ -408,7 +417,9 @@ fun AppNavigation(
                 openRawMaterialsRequested = openRawMaterialsRequested,
                 onConsumeOpenRawMaterials = onConsumeOpenRawMaterials,
                 openTeamRequested = openTeamRequested,
-                onConsumeOpenTeam = onConsumeOpenTeam
+                onConsumeOpenTeam = onConsumeOpenTeam,
+                incomingInvitePrefill = incomingInvitePrefill,
+                onClearIncomingInvitePrefill = onClearIncomingInvitePrefill
             )
         }
     }
@@ -421,7 +432,9 @@ private fun WorkspaceHost(
     openRawMaterialsRequested: Boolean,
     onConsumeOpenRawMaterials: () -> Unit,
     openTeamRequested: Boolean,
-    onConsumeOpenTeam: () -> Unit
+    onConsumeOpenTeam: () -> Unit,
+    incomingInvitePrefill: String = "",
+    onClearIncomingInvitePrefill: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -435,6 +448,7 @@ private fun WorkspaceHost(
     var myInvites by remember(signedInUid, userEmail) { mutableStateOf<List<WorkspaceInvite>>(emptyList()) }
     var invitesLoaded by remember(signedInUid, userEmail) { mutableStateOf(false) }
     var workspaceBannerToast by remember(signedInUid) { mutableStateOf<String?>(null) }
+    var lastSharedWorkspaceOwnerId by remember(signedInUid) { mutableStateOf("") }
 
     LaunchedEffect(workspaceRepo, signedInUid, userEmail) {
         if (userEmail.contains("@")) {
@@ -519,6 +533,12 @@ private fun WorkspaceHost(
     val activeWorkspaceOption = availableWorkspaces.firstOrNull { it.workspaceOwnerId == effectiveWorkspaceId }
         ?: availableWorkspaces.first()
 
+    LaunchedEffect(effectiveWorkspaceId, signedInUid) {
+        if (effectiveWorkspaceId.isNotBlank() && effectiveWorkspaceId != signedInUid) {
+            lastSharedWorkspaceOwnerId = effectiveWorkspaceId
+        }
+    }
+
     key(signedInUid, effectiveWorkspaceId) {
         MainOpsShell(
             currentUserId = effectiveWorkspaceId,
@@ -527,6 +547,10 @@ private fun WorkspaceHost(
             initialRole = activeWorkspaceOption.role,
             availableWorkspaces = availableWorkspaces,
             pendingInvitesForMe = pendingInvitesForMe,
+            allMyInvites = myInvites,
+            lastSharedWorkspaceOwnerId = lastSharedWorkspaceOwnerId,
+            incomingInvitePrefill = incomingInvitePrefill,
+            onClearIncomingInvitePrefill = onClearIncomingInvitePrefill,
             workspaceBannerToast = workspaceBannerToast,
             onConsumeWorkspaceBannerToast = { workspaceBannerToast = null },
             onSwitchWorkspace = { targetOwnerId ->
@@ -600,6 +624,10 @@ fun MainOpsShell(
     initialRole: WorkspaceRole = WorkspaceRole.ADMIN,
     availableWorkspaces: List<SharedWorkspaceOption> = emptyList(),
     pendingInvitesForMe: List<WorkspaceInvite> = emptyList(),
+    allMyInvites: List<WorkspaceInvite> = pendingInvitesForMe,
+    lastSharedWorkspaceOwnerId: String = "",
+    incomingInvitePrefill: String = "",
+    onClearIncomingInvitePrefill: () -> Unit = {},
     workspaceBannerToast: String? = null,
     onConsumeWorkspaceBannerToast: () -> Unit = {},
     onSwitchWorkspace: (String) -> Unit = {},
@@ -1002,31 +1030,20 @@ fun MainOpsShell(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false)
                                         )
-                                        Surface(
-                                            onClick = { navigateToTab(OpsTab.TEAM, "Top Bar Role Chip") },
-                                            color = Color.White.copy(alpha = 0.18f),
-                                            shape = RoundedCornerShape(8.dp),
-                                            modifier = Modifier.testTag("topbar_workspace_role_chip")
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
-                                                Text(
-                                                    text = buildString {
-                                                        if (!viewModel.isWorkspaceOwner) append("Shared • ")
-                                                        append(userRole.label)
-                                                        if (pendingInvitesForMe.isNotEmpty()) {
-                                                            append(" • ${pendingInvitesForMe.size} Invite")
-                                                        }
-                                                    },
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                    color = Color.White,
-                                                    maxLines = 1
-                                                )
-                                            }
-                                        }
+                                        WorkspaceQuickSwitchDropdown(
+                                            signedInUid = signedInUid,
+                                            signedInEmail = userEmail,
+                                            activeWorkspaceOwnerId = currentUserId,
+                                            activeRole = userRole,
+                                            isWorkspaceOwner = viewModel.isWorkspaceOwner,
+                                            availableWorkspaces = availableWorkspaces,
+                                            pendingInvitesForMe = pendingInvitesForMe,
+                                            lastSharedWorkspaceId = lastSharedWorkspaceOwnerId,
+                                            compactTopBarMode = true,
+                                            triggerTag = "topbar_workspace_role_chip",
+                                            onSwitchWorkspace = onSwitchWorkspace,
+                                            onOpenTeamAccess = { navigateToTab(OpsTab.TEAM, "Top Bar Quick Switcher") }
+                                        )
                                     }
                                     Text(
                                         text = if (isDesktopLayout) {
@@ -1284,6 +1301,21 @@ fun MainOpsShell(
                                         )
                                     }
                                 }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                WorkspaceQuickSwitchDropdown(
+                                    signedInUid = signedInUid,
+                                    signedInEmail = userEmail,
+                                    activeWorkspaceOwnerId = currentUserId,
+                                    activeRole = userRole,
+                                    isWorkspaceOwner = viewModel.isWorkspaceOwner,
+                                    availableWorkspaces = availableWorkspaces,
+                                    pendingInvitesForMe = pendingInvitesForMe,
+                                    lastSharedWorkspaceId = lastSharedWorkspaceOwnerId,
+                                    compactTopBarMode = false,
+                                    triggerTag = "sidebar_workspace_quick_switch",
+                                    onSwitchWorkspace = onSwitchWorkspace,
+                                    onOpenTeamAccess = { navigateToTab(OpsTab.TEAM, "Sidebar Quick Switcher") }
+                                )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 OpsTab.entries.forEachIndexed { index, tab ->
                                     val selected = currentTab == tab
@@ -2201,14 +2233,18 @@ fun MainOpsShell(
                                     isWorkspaceOwner = viewModel.isWorkspaceOwner,
                                     availableWorkspaces = availableWorkspaces,
                                     pendingInvitesForMe = pendingInvitesForMe,
+                                    allMyInvites = allMyInvites,
                                     teamMembers = teamMembers,
                                     workspaceInvites = workspaceInvites,
+                                    lastSharedWorkspaceOwnerId = lastSharedWorkspaceOwnerId,
+                                    incomingInviteCodePrefill = incomingInvitePrefill,
+                                    onClearIncomingInvitePrefill = onClearIncomingInvitePrefill,
                                     onSwitchWorkspace = onSwitchWorkspace,
                                     onAcceptInvite = onAcceptInvite,
                                     onDeclineInvite = onDeclineInvite,
                                     onLeaveActiveSharedWorkspace = onLeaveActiveSharedWorkspace,
-                                    onInviteMember = { email, displayName, role, onSaved ->
-                                        viewModel.inviteTeamMember(email, displayName, role, resolvedOwnerEmail, onSaved)
+                                    onInviteMember = { email, displayName, role, plantSection, onSaved ->
+                                        viewModel.inviteTeamMember(email, displayName, role, resolvedOwnerEmail, plantSection, onSaved)
                                     },
                                     onUpdateMemberRole = viewModel::updateTeamMemberRole,
                                     onRemoveMember = viewModel::removeTeamMember,

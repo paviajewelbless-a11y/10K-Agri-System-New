@@ -34,11 +34,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Factory
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MailOutline
@@ -58,6 +60,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -85,11 +88,24 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.domain.DEFAULT_INVITE_WEB_BASE_URL
+import com.example.domain.PLANT_SCOPE_ALL
+import com.example.domain.PLANT_SCOPE_OPTIONS
+import com.example.domain.PendingInvitePass
+import com.example.domain.buildPlantWorkspaceInviteLink
+import com.example.domain.buildWorkspaceInviteCode
+import com.example.domain.extractPlantFromWorkspaceName
+import com.example.domain.formatPlantWorkspaceName
+import com.example.domain.generatePendingInvitePass
+import com.example.domain.normalizePlantSectionTarget
 import com.example.model.SharedWorkspaceOption
 import com.example.model.WorkspaceInvite
 import com.example.model.WorkspaceInviteStatus
 import com.example.model.WorkspaceMember
 import com.example.model.WorkspaceRole
+import com.example.ui.components.JoinWorkspaceByCodeCard
+import com.example.ui.components.PendingInvitesSectionCard
+import com.example.ui.components.WorkspaceQuickSwitchDropdown
 import com.example.ui.components.copyReportTextToClipboard
 import com.example.ui.theme.ForestEmerald
 import com.example.ui.theme.ForestEmeraldDark
@@ -98,7 +114,7 @@ import com.example.ui.theme.SlateTeal
 import com.example.ui.theme.StatusInProgress
 
 private const val GMAIL_PACKAGE = "com.google.android.gm"
-const val APP_SHARED_WEB_URL = "https://ais-pre-4baqiv2qgnjyk7owm7adlt-570606372886.asia-southeast1.run.app"
+const val APP_SHARED_WEB_URL = DEFAULT_INVITE_WEB_BASE_URL
 const val WEB_PORTAL_URL = "https://gen-lang-client-0966719090.web.app"
 
 enum class InviteDeliveryMode(
@@ -121,30 +137,27 @@ private data class RecentInviteEmailDraft(
     val role: WorkspaceRole,
     val customNote: String = "",
     val workspaceOwnerId: String = "",
-    val inviteId: String = ""
+    val inviteId: String = "",
+    val plantSection: String = PLANT_SCOPE_ALL,
+    val inviteCode: String = ""
 )
-
-private fun urlEncodeQueryParam(value: String): String =
-    java.net.URLEncoder.encode(value, Charsets.UTF_8.name())
 
 fun buildWorkspaceInviteLink(
     workspaceOwnerId: String = "",
     recipientEmail: String = "",
     role: WorkspaceRole = WorkspaceRole.OPERATOR,
-    inviteId: String = ""
-): String {
-    val cleanWorkspace = workspaceOwnerId.trim()
-    val cleanEmail = recipientEmail.trim().lowercase()
-    val cleanInviteId = inviteId.trim()
-    val params = buildList {
-        add("action=team_invite")
-        if (cleanInviteId.isNotEmpty()) add("invite=${urlEncodeQueryParam(cleanInviteId)}")
-        if (cleanWorkspace.isNotEmpty()) add("workspace=${urlEncodeQueryParam(cleanWorkspace)}")
-        if (cleanEmail.isNotEmpty()) add("email=${urlEncodeQueryParam(cleanEmail)}")
-        add("role=${urlEncodeQueryParam(role.label)}")
-    }.joinToString("&")
-    return "$APP_SHARED_WEB_URL/?$params"
-}
+    inviteId: String = "",
+    plantSection: String = PLANT_SCOPE_ALL,
+    inviteCode: String = ""
+): String = buildPlantWorkspaceInviteLink(
+    workspaceOwnerId = workspaceOwnerId,
+    recipientEmail = recipientEmail,
+    role = role,
+    inviteId = inviteId,
+    plantSection = plantSection,
+    inviteCode = inviteCode,
+    baseUrl = APP_SHARED_WEB_URL
+)
 
 private fun isGmailInstalled(context: Context): Boolean = try {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -166,36 +179,63 @@ fun buildWorkspaceInviteEmailContent(
     workspaceName: String = "Bulacan Plant",
     customNote: String = "",
     workspaceOwnerId: String = "",
-    inviteId: String = ""
+    inviteId: String = "",
+    plantSection: String = "",
+    inviteCode: String = ""
 ): Pair<String, String> {
     val cleanRecipient = recipientEmail.trim().lowercase()
     val greetingName = recipientName.trim().ifBlank { cleanRecipient.substringBefore('@') }
     val inviter = inviterEmail.trim().ifBlank { "a workspace administrator" }
     val note = customNote.trim()
+    val resolvedPlant = if (plantSection.isNotBlank()) {
+        normalizePlantSectionTarget(plantSection)
+    } else {
+        extractPlantFromWorkspaceName(workspaceName)
+    }
+    val resolvedWorkspaceName = if (plantSection.isNotBlank()) {
+        formatPlantWorkspaceName(resolvedPlant)
+    } else {
+        workspaceName.ifBlank { "Bulacan Plant" }
+    }
+    val resolvedCode = inviteCode.trim().uppercase().ifBlank {
+        if (inviteId.isNotBlank()) {
+            buildWorkspaceInviteCode(
+                inviteId = inviteId,
+                workspaceOwnerId = workspaceOwnerId,
+                plantSection = resolvedPlant
+            )
+        } else ""
+    }
     val inviteLink = buildWorkspaceInviteLink(
         workspaceOwnerId = workspaceOwnerId,
         recipientEmail = cleanRecipient,
         role = role,
-        inviteId = inviteId
+        inviteId = inviteId,
+        plantSection = resolvedPlant,
+        inviteCode = resolvedCode
     )
-    val subject = "Invitation to join $workspaceName (10K Agri Ops) as ${role.label}"
+    val subject = "Invitation to join $resolvedWorkspaceName (10K Agri Ops) as ${role.label}"
     val body = buildString {
         appendLine("Hi $greetingName,")
         appendLine()
-        appendLine("$inviter invited you to collaborate on the $workspaceName workspace in 10K Agri Ops.")
+        appendLine("$inviter invited you to collaborate on the $resolvedWorkspaceName workspace in 10K Agri Ops.")
         if (note.isNotEmpty()) {
             appendLine()
             appendLine("Note: $note")
         }
         appendLine()
+        appendLine("Plant Scope: ${if (resolvedPlant == PLANT_SCOPE_ALL) "All Plants (Bulacan Plant)" else resolvedPlant}")
         appendLine("Assigned Role: ${role.label}")
         appendLine("Permissions: ${role.summary}")
+        if (resolvedCode.isNotEmpty()) {
+            appendLine("Invitation Code: $resolvedCode")
+        }
         appendLine()
         appendLine("Open your invitation link:")
         appendLine(inviteLink)
         appendLine()
         appendLine("How to accept your invite:")
-        appendLine("1. Tap the invite link above (or open the 10K Agri Ops app).")
+        appendLine("1. Tap the invite link above (or paste the Invitation Code in Team & Access).")
         appendLine("2. Sign in with Google using this exact email: $cleanRecipient")
         appendLine("3. Tap \"Accept & Switch\" on the invitation banner (or go to More -> Team).")
     }.trim()
@@ -211,17 +251,23 @@ fun launchWorkspaceInviteEmail(
     customNote: String = "",
     workspaceOwnerId: String = "",
     inviteId: String = "",
+    plantSection: String = PLANT_SCOPE_ALL,
+    inviteCode: String = "",
     onStatusMessage: (String) -> Unit
 ): Boolean {
     val cleanRecipient = recipientEmail.trim().lowercase()
+    val resolvedWorkspaceName = formatPlantWorkspaceName(plantSection)
     val (subject, body) = buildWorkspaceInviteEmailContent(
         recipientEmail = cleanRecipient,
         recipientName = recipientName,
         role = role,
         inviterEmail = inviterEmail,
+        workspaceName = resolvedWorkspaceName,
         customNote = customNote,
         workspaceOwnerId = workspaceOwnerId,
-        inviteId = inviteId
+        inviteId = inviteId,
+        plantSection = plantSection,
+        inviteCode = inviteCode
     )
     val baseMailtoIntent = Intent(Intent.ACTION_SENDTO, Uri.fromParts("mailto", cleanRecipient, null)).apply {
         putExtra(Intent.EXTRA_EMAIL, arrayOf(cleanRecipient))
@@ -293,13 +339,17 @@ fun TeamAccessScreen(
     isWorkspaceOwner: Boolean,
     availableWorkspaces: List<SharedWorkspaceOption>,
     pendingInvitesForMe: List<WorkspaceInvite>,
+    allMyInvites: List<WorkspaceInvite> = pendingInvitesForMe,
     teamMembers: List<WorkspaceMember>,
     workspaceInvites: List<WorkspaceInvite>,
+    lastSharedWorkspaceOwnerId: String = "",
+    incomingInviteCodePrefill: String = "",
+    onClearIncomingInvitePrefill: () -> Unit = {},
     onSwitchWorkspace: (String) -> Unit,
     onAcceptInvite: (WorkspaceInvite) -> Unit,
     onDeclineInvite: (WorkspaceInvite) -> Unit,
     onLeaveActiveSharedWorkspace: () -> Unit,
-    onInviteMember: (email: String, displayName: String, role: WorkspaceRole, onSaved: (String) -> Unit) -> Unit,
+    onInviteMember: (email: String, displayName: String, role: WorkspaceRole, plantSection: String, onSaved: (String) -> Unit) -> Unit,
     onUpdateMemberRole: (memberUid: String, inviteId: String, memberEmail: String, newRole: WorkspaceRole) -> Unit,
     onRemoveMember: (memberUid: String, inviteId: String, memberEmail: String) -> Unit,
     onShowMessage: (String) -> Unit = {}
@@ -309,6 +359,7 @@ fun TeamAccessScreen(
     var memberPendingRemoval by remember { mutableStateOf<Triple<String, String, String>?>(null) } // memberUid, inviteId, email
     var confirmLeaveShared by remember { mutableStateOf(false) }
     var recentInviteDraft by remember { mutableStateOf<RecentInviteEmailDraft?>(null) }
+    var generatedPendingPass by remember(activeWorkspaceOwnerId) { mutableStateOf<PendingInvitePass?>(null) }
 
     val activeOption = remember(availableWorkspaces, activeWorkspaceOwnerId) {
         availableWorkspaces.firstOrNull { it.workspaceOwnerId == activeWorkspaceOwnerId }
@@ -523,6 +574,8 @@ fun TeamAccessScreen(
                                             customNote = draft.customNote,
                                             workspaceOwnerId = draft.workspaceOwnerId,
                                             inviteId = draft.inviteId,
+                                            plantSection = draft.plantSection,
+                                            inviteCode = draft.inviteCode,
                                             onStatusMessage = onShowMessage
                                         )
                                     },
@@ -541,7 +594,9 @@ fun TeamAccessScreen(
                                             workspaceOwnerId = draft.workspaceOwnerId,
                                             recipientEmail = draft.email,
                                             role = draft.role,
-                                            inviteId = draft.inviteId
+                                            inviteId = draft.inviteId,
+                                            plantSection = draft.plantSection,
+                                            inviteCode = draft.inviteCode
                                         )
                                         val copied = copyReportTextToClipboard(
                                             context,
@@ -571,7 +626,9 @@ fun TeamAccessScreen(
                                             inviterEmail = signedInEmail,
                                             customNote = draft.customNote,
                                             workspaceOwnerId = draft.workspaceOwnerId,
-                                            inviteId = draft.inviteId
+                                            inviteId = draft.inviteId,
+                                            plantSection = draft.plantSection,
+                                            inviteCode = draft.inviteCode
                                         )
                                         val copied = copyReportTextToClipboard(context, subject, body)
                                         onShowMessage(
@@ -679,6 +736,29 @@ fun TeamAccessScreen(
                 }
             }
 
+            // 2b. Join by Code or Invite Link
+            item {
+                JoinWorkspaceByCodeCard(
+                    signedInEmail = signedInEmail,
+                    allMyInvites = allMyInvites,
+                    prefillCodeOrLink = incomingInviteCodePrefill,
+                    onClearPrefill = onClearIncomingInvitePrefill,
+                    onAcceptMatchedInvite = { matchedInvite, matchedPlant ->
+                        onAcceptInvite(matchedInvite)
+                        if (matchedPlant != PLANT_SCOPE_ALL) {
+                            onShowMessage("Joined ${matchedInvite.workspaceName} ($matchedPlant).")
+                        }
+                    },
+                    onSwitchToMatchedWorkspace = { matchedInvite, matchedPlant ->
+                        onSwitchWorkspace(matchedInvite.workspaceOwnerId)
+                        if (matchedPlant != PLANT_SCOPE_ALL) {
+                            onShowMessage("Switched to ${matchedInvite.workspaceName} ($matchedPlant).")
+                        }
+                    },
+                    onShowMessage = onShowMessage
+                )
+            }
+
             // 3. Workspace Switcher
             item {
                 Card(
@@ -706,9 +786,23 @@ fun TeamAccessScreen(
                             )
                         }
                         Text(
-                            text = "Switch between your own workspace and any Bulacan Plant shared with you.",
+                            text = "Use the quick-switch dropdown below (or in the top bar) to jump between your own workspace and shared plant workspaces.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        WorkspaceQuickSwitchDropdown(
+                            signedInUid = signedInUid,
+                            signedInEmail = signedInEmail,
+                            activeWorkspaceOwnerId = activeWorkspaceOwnerId,
+                            activeRole = activeRole,
+                            isWorkspaceOwner = isWorkspaceOwner,
+                            availableWorkspaces = availableWorkspaces,
+                            pendingInvitesForMe = pendingInvitesForMe,
+                            lastSharedWorkspaceId = lastSharedWorkspaceOwnerId,
+                            compactTopBarMode = false,
+                            triggerTag = "team_workspace_quick_switch",
+                            onSwitchWorkspace = onSwitchWorkspace,
+                            onOpenTeamAccess = {}
                         )
 
                         availableWorkspaces.forEach { option ->
@@ -878,49 +972,58 @@ fun TeamAccessScreen(
                                 )
                             }
                         }
-
-                        if (pendingTeamInvites.isNotEmpty()) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            Text(
-                                text = "Pending Invites (${pendingTeamInvites.size})",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            pendingTeamInvites.forEach { invite ->
-                                val deliverySuffix = when (invite.emailDeliveryStatus.trim().lowercase()) {
-                                    "sent" -> "Email sent"
-                                    "failed" -> "Email failed (tap mail icon)"
-                                    else -> "Pending sign-in"
-                                }
-                                MemberAccessRow(
-                                    displayName = invite.memberDisplayName.ifBlank { invite.memberEmail.substringBefore('@') },
-                                    email = invite.memberEmail,
-                                    role = invite.resolvedRole(),
-                                    statusLabel = deliverySuffix,
-                                    canManageTeam = activeRole.canManageTeam,
-                                    onEmailInvite = {
-                                        launchWorkspaceInviteEmail(
-                                            context = context,
-                                            recipientEmail = invite.memberEmail,
-                                            recipientName = invite.memberDisplayName,
-                                            role = invite.resolvedRole(),
-                                            inviterEmail = signedInEmail,
-                                            workspaceOwnerId = invite.workspaceOwnerId.ifBlank { activeWorkspaceOwnerId },
-                                            inviteId = invite.id,
-                                            onStatusMessage = onShowMessage
-                                        )
-                                    },
-                                    onChangeRole = { newRole ->
-                                        onUpdateMemberRole(invite.memberUid, invite.id, invite.memberEmail, newRole)
-                                    },
-                                    onRemove = {
-                                        memberPendingRemoval = Triple(invite.memberUid, invite.id, invite.memberEmail)
-                                    }
-                                )
-                            }
-                        }
                     }
                 }
+            }
+
+            // 4b. Dedicated Pending Invites Area (Generate Plant Invite Link/Code + Ready-to-Share + Tracked List)
+            item {
+                PendingInvitesSectionCard(
+                    activeWorkspaceOwnerId = activeWorkspaceOwnerId,
+                    signedInEmail = signedInEmail,
+                    activeRole = activeRole,
+                    isWorkspaceOwner = isWorkspaceOwner,
+                    pendingInvites = pendingTeamInvites,
+                    generatedPass = generatedPendingPass,
+                    onGenerateInvite = { email, displayName, plantSection, role, onGenerated ->
+                        onInviteMember(email, displayName, role, plantSection) { inviteId ->
+                            val pass = generatePendingInvitePass(
+                                ownerId = activeWorkspaceOwnerId,
+                                memberEmail = email,
+                                memberDisplayName = displayName,
+                                plantSection = plantSection,
+                                role = role,
+                                inviteIdOverride = inviteId,
+                                baseUrl = APP_SHARED_WEB_URL
+                            )
+                            generatedPendingPass = pass
+                            onGenerated(pass)
+                        }
+                    },
+                    onDismissGeneratedPass = { generatedPendingPass = null },
+                    onSwitchToOwnWorkspace = { onSwitchWorkspace(signedInUid) },
+                    onLaunchEmailForInvite = { recipientEmail, recipientName, role, ownerId, inviteId, plantSection, inviteCode ->
+                        launchWorkspaceInviteEmail(
+                            context = context,
+                            recipientEmail = recipientEmail,
+                            recipientName = recipientName,
+                            role = role,
+                            inviterEmail = signedInEmail,
+                            workspaceOwnerId = ownerId,
+                            inviteId = inviteId,
+                            plantSection = plantSection,
+                            inviteCode = inviteCode,
+                            onStatusMessage = onShowMessage
+                        )
+                    },
+                    onUpdateInviteRole = { invite, newRole ->
+                        onUpdateMemberRole(invite.memberUid, invite.id, invite.memberEmail, newRole)
+                    },
+                    onRequestCancelInvite = { invite ->
+                        memberPendingRemoval = Triple(invite.memberUid, invite.id, invite.memberEmail)
+                    },
+                    onShowMessage = onShowMessage
+                )
             }
 
             // 5. Computer & Website Access Card
@@ -1089,16 +1192,28 @@ fun TeamAccessScreen(
             workspaceOwnerId = activeWorkspaceOwnerId,
             existingEmails = existingEmails,
             onDismiss = { showInviteDialog = false },
-            onSendInvite = { email, displayName, role, deliveryMode, customNote ->
+            onSendInvite = { email, displayName, role, plantSection, deliveryMode, customNote ->
                 showInviteDialog = false
-                onInviteMember(email, displayName, role) { inviteId ->
+                onInviteMember(email, displayName, role, plantSection) { inviteId ->
+                    val pass = generatePendingInvitePass(
+                        ownerId = activeWorkspaceOwnerId,
+                        memberEmail = email,
+                        memberDisplayName = displayName,
+                        plantSection = plantSection,
+                        role = role,
+                        inviteIdOverride = inviteId,
+                        baseUrl = APP_SHARED_WEB_URL
+                    )
+                    generatedPendingPass = pass
                     recentInviteDraft = RecentInviteEmailDraft(
                         email = email,
                         displayName = displayName,
                         role = role,
                         customNote = customNote,
                         workspaceOwnerId = activeWorkspaceOwnerId,
-                        inviteId = inviteId
+                        inviteId = inviteId,
+                        plantSection = plantSection,
+                        inviteCode = pass.inviteCode
                     )
                     if (deliveryMode == InviteDeliveryMode.GOOGLE_AND_EMAIL) {
                         launchWorkspaceInviteEmail(
@@ -1110,6 +1225,8 @@ fun TeamAccessScreen(
                             customNote = customNote,
                             workspaceOwnerId = activeWorkspaceOwnerId,
                             inviteId = inviteId,
+                            plantSection = plantSection,
+                            inviteCode = pass.inviteCode,
                             onStatusMessage = onShowMessage
                         )
                     }
@@ -1355,6 +1472,7 @@ fun RoleBadgeChip(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun InviteTeamMemberDialog(
     inviterEmail: String = "",
@@ -1365,26 +1483,57 @@ private fun InviteTeamMemberDialog(
         email: String,
         displayName: String,
         role: WorkspaceRole,
+        plantSection: String,
         deliveryMode: InviteDeliveryMode,
         customNote: String
     ) -> Unit
 ) {
     var email by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
+    var selectedPlantSection by remember { mutableStateOf(PLANT_SCOPE_ALL) }
     var selectedRole by remember { mutableStateOf(WorkspaceRole.OPERATOR) }
     var deliveryMode by remember { mutableStateOf(InviteDeliveryMode.GOOGLE_AND_EMAIL) }
     var customNote by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     val normalizedEmail = email.trim().lowercase()
     val isExistingCollaborator = normalizedEmail.isNotEmpty() && normalizedEmail in existingEmails
-    val previewPair = remember(normalizedEmail, displayName, selectedRole, inviterEmail, customNote, workspaceOwnerId) {
+    val previewPass = remember(
+        normalizedEmail,
+        displayName,
+        selectedPlantSection,
+        selectedRole,
+        workspaceOwnerId
+    ) {
+        generatePendingInvitePass(
+            ownerId = workspaceOwnerId.ifBlank { "workspace" },
+            memberEmail = normalizedEmail.ifBlank { "teammate@gmail.com" },
+            memberDisplayName = displayName,
+            plantSection = selectedPlantSection,
+            role = selectedRole,
+            baseUrl = APP_SHARED_WEB_URL
+        )
+    }
+    val previewPair = remember(
+        normalizedEmail,
+        displayName,
+        selectedPlantSection,
+        selectedRole,
+        inviterEmail,
+        customNote,
+        workspaceOwnerId,
+        previewPass
+    ) {
         buildWorkspaceInviteEmailContent(
             recipientEmail = normalizedEmail.ifBlank { "teammate@gmail.com" },
             recipientName = displayName,
             role = selectedRole,
             inviterEmail = inviterEmail,
+            workspaceName = formatPlantWorkspaceName(selectedPlantSection),
             customNote = customNote,
-            workspaceOwnerId = workspaceOwnerId
+            workspaceOwnerId = workspaceOwnerId,
+            inviteId = previewPass.inviteId,
+            plantSection = selectedPlantSection,
+            inviteCode = previewPass.inviteCode
         )
     }
 
@@ -1397,7 +1546,7 @@ private fun InviteTeamMemberDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Enter the collaborator's Google Sign-In email and choose how to deliver their invitation.",
+                    text = "Enter the collaborator's Google Sign-In email, choose the plant workspace scope, and generate their invite link/code.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1432,6 +1581,36 @@ private fun InviteTeamMemberDialog(
                         .fillMaxWidth()
                         .testTag("invite_name_input")
                 )
+                Text(
+                    text = "Plant Workspace Scope",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    PLANT_SCOPE_OPTIONS.forEach { (key, label) ->
+                        val chosen = selectedPlantSection == key
+                        FilterChip(
+                            selected = chosen,
+                            onClick = { selectedPlantSection = key },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (chosen) Icons.Filled.Check else Icons.Filled.Factory,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = if (key == PLANT_SCOPE_ALL) "All Plants" else label,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            },
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        )
+                    }
+                }
                 Text(
                     text = "Assign Role",
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
@@ -1584,7 +1763,14 @@ private fun InviteTeamMemberDialog(
                     if (trimmed.length < 3 || !trimmed.contains('@') || !trimmed.contains('.')) {
                         errorMsg = "Please enter a valid Google email."
                     } else {
-                        onSendInvite(trimmed, displayName.trim(), selectedRole, deliveryMode, customNote.trim())
+                        onSendInvite(
+                            trimmed,
+                            displayName.trim(),
+                            selectedRole,
+                            selectedPlantSection,
+                            deliveryMode,
+                            customNote.trim()
+                        )
                     }
                 },
                 modifier = Modifier.testTag("confirm_send_invite_button")
