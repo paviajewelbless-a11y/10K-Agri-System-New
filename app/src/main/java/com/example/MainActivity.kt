@@ -2004,6 +2004,7 @@ fun MainOpsShell(
                                     isChatSending = isChatSending,
                                     onRunPlantAnalysis = viewModel::runGeminiPlantAnalysis,
                                     onSendChatMessage = viewModel::sendChatMessage,
+                                    onRetryChatMessage = viewModel::retryChatMessage,
                                     onClearChat = viewModel::clearChatHistory
                                 )
 

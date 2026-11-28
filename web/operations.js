@@ -2410,6 +2410,27 @@ export function isAppCheckOrAuthError(err) {
   );
 }
 
+export function isCloudAiFallbackableError(err, hasPersonalKey = false) {
+  if (isAppCheckOrAuthError(err)) return true;
+  if (hasPersonalKey) return false;
+  const msg = String(err?.message || err || "").toLowerCase();
+  return (
+    msg.includes("ai/fetch-error") ||
+    msg.includes("firebasevertexai") ||
+    msg.includes("generativelanguage") ||
+    msg.includes("failed to fetch") ||
+    msg.includes("networkerror") ||
+    msg.includes("timeout") ||
+    msg.includes("timed out") ||
+    msg.includes("not found") ||
+    msg.includes("[404]") ||
+    msg.includes("[400]") ||
+    msg.includes("quota") ||
+    msg.includes("resource_exhausted") ||
+    msg.includes("empty response")
+  );
+}
+
 function summarizeAgriBotState({
   kpis = {},
   summaries = [],
@@ -2574,8 +2595,18 @@ export function buildAiPlantContextSnapshot({
     reprocessItems
   });
 
+  const criticalSkusCount = Number(
+    kpis.criticalSkus ??
+      kpis.criticalSkuCount ??
+      snap.safeSummaries.filter((s) => s.status === "Critical").length
+  );
+  const skusNeedingProdCount = Number(
+    kpis.skusNeedingProd ??
+      snap.safeSummaries.filter((s) => Number(s.netProductionNeededKg || 0) > 0).length
+  );
+
   const lines = [
-    `KPIs: TotalAvail=${formatKg(kpis.totalStockKg)}kg (${formatBags(kpis.totalBags)} bags), TotalDispatched=${formatKg(kpis.totalDispatchedKg)}kg, OpenOrders=${formatKg(kpis.openOrderKg)}kg, AvgRecovery=${Number(kpis.avgRecoveryPct ?? 100).toFixed(2)}%, SKUsNeedingProd=${kpis.skusNeedingProd || 0}, CriticalSKUs=${kpis.criticalSkus || 0}, ActiveOrders=${snap.openOrders.length}, ActiveSched=${snap.activeSchedules.length}`
+    `KPIs: TotalAvail=${formatKg(kpis.totalStockKg)}kg (${formatBags(kpis.totalBags)} bags), TotalDispatched=${formatKg(kpis.totalDispatchedKg)}kg, OpenOrders=${formatKg(kpis.openOrderKg)}kg, AvgRecovery=${Number(kpis.avgRecoveryPct ?? 100).toFixed(2)}%, SKUsNeedingProd=${skusNeedingProdCount}, CriticalSKUs=${criticalSkusCount}, ActiveOrders=${snap.openOrders.length}, ActiveSched=${snap.activeSchedules.length}`
   ];
 
   lines.push("Plant Sections Overview:");
@@ -2680,13 +2711,18 @@ export function buildAiPlantContextSnapshot({
 export function buildLocalAgriBotInsight(payload = {}) {
   const snap = summarizeAgriBotState(payload);
   const kpis = snap.kpis || {};
+  const criticalSkusCount = Number(
+    kpis.criticalSkus ??
+      kpis.criticalSkuCount ??
+      snap.safeSummaries.filter((s) => s.status === "Critical").length
+  );
   const zeroStockCount = snap.safeSummaries.filter((s) => Number(s.availableStockKg || 0) <= 0).length;
   const unscheduledCritical = snap.rankedUrgentSkus.filter((s) => s.unscheduledBags > 0);
   const totalUnschedBags = unscheduledCritical.reduce((sum, s) => sum + s.unscheduledBags, 0);
 
   const executiveSummary =
     `Bulacan Plant holds ${formatKg(kpis.totalStockKg)} kg (${formatBags(kpis.totalBags)} bags) across ${snap.safeSummaries.length} SKUs, ` +
-    `with ${kpis.criticalSkuCount || 0} critical SKUs (${zeroStockCount} at zero stock) and ${snap.openOrders.length} active customer POs totaling ${formatKg(kpis.openOrderKg)} kg. ` +
+    `with ${criticalSkusCount} critical SKUs (${zeroStockCount} at zero stock) and ${snap.openOrders.length} active customer POs totaling ${formatKg(kpis.openOrderKg)} kg. ` +
     `Average production recovery stands at ${Number(kpis.avgRecoveryPct ?? 100).toFixed(2)}% across ${snap.safeBatches.length} batches, ` +
     `with ${snap.activeSchedules.length} active scheduled runs and ${formatBags(totalUnschedBags)} bags of unscheduled production deficit.`;
 
@@ -2725,7 +2761,13 @@ export function buildLocalAgriBotInsight(payload = {}) {
   }
 
   const rawMaterialAlerts = snap.urgentRaw.slice(0, 6).map((f) => {
-    return `${f.material.name} [${f.status}]: ${formatKg(f.material.currentStockKg)} kg on hand (${f.projectedRunOutLabel}, lead ${f.material.leadTimeDays}d) — recommended restock ${formatKg(f.recommendedRestockKg)} kg.`;
+    const usedIn = snap.boms
+      .filter((bom) => (bom.lines || []).some((l) => l.materialId === f.material.id || String(l.materialName || "").toLowerCase() === String(f.material.name || "").toLowerCase()))
+      .slice(0, 3)
+      .map((b) => b.productName)
+      .join(", ");
+    const bomNote = usedIn ? ` (Used in: ${usedIn})` : "";
+    return `${f.material.name} [${f.status}]: ${formatKg(f.material.currentStockKg)} kg on hand (${f.projectedRunOutLabel}, lead ${f.material.leadTimeDays}d) — recommended restock ${formatKg(f.recommendedRestockKg)} kg${bomNote}.`;
   });
 
   const shiftRecommendations = [];
@@ -2762,6 +2804,11 @@ export function answerLocalAgriBotQuestion(question, payload = {}) {
   const ql = q.toLowerCase();
   const snap = summarizeAgriBotState(payload);
   const kpis = snap.kpis || {};
+  const criticalSkusCount = Number(
+    kpis.criticalSkus ??
+      kpis.criticalSkuCount ??
+      snap.safeSummaries.filter((s) => s.status === "Critical").length
+  );
 
   // Check if user asked about a specific Plant Section
   const matchedSection = PLANT_SECTIONS.find((sec) => {
@@ -2793,6 +2840,36 @@ export function answerLocalAgriBotQuestion(question, payload = {}) {
     return lines.join("\n");
   }
 
+  // Overall plant summary / overview / greetings / help
+  if (
+    ql === "hi" ||
+    ql === "hello" ||
+    ql === "help" ||
+    ql.includes("summary") && !ql.includes("recovery") ||
+    ql.includes("overview") ||
+    ql.includes("today") ||
+    ql.includes("status") ||
+    ql.includes("what can you")
+  ) {
+    const zeroCount = snap.safeSummaries.filter((s) => Number(s.availableStockKg || 0) <= 0).length;
+    const lines = [
+      `10K Agri bot • Bulacan Plant Live Overview:`,
+      `• Inventory: ${formatKg(kpis.totalStockKg)} kg (${formatBags(kpis.totalBags)} bags) across ${snap.safeSummaries.length} SKUs — ${criticalSkusCount} critical (${zeroCount} out of stock)`,
+      `• Orders & Dispatches: ${snap.openOrders.length} active POs (${formatKg(kpis.openOrderKg)} kg remaining) • ${formatKg(kpis.totalDispatchedKg)} kg total dispatched • ${snap.heldDispatches.length} gate holds`,
+      `• Milling & Recovery: ${Number(kpis.avgRecoveryPct ?? 100).toFixed(2)}% avg recovery (${snap.lowRecBatches.length} batches < 98.5%) • ${snap.activeSchedules.length} scheduled runs • ${snap.urgentRaw.length} raw material alerts`
+    ];
+    lines.push("\nPlant Section Breakdown:");
+    for (const sec of snap.sectionStats) {
+      lines.push(`• ${sec.section}: ${formatBags(sec.availBags)}b (${formatKg(sec.availKg)} kg) • ${sec.criticalCount} critical • ${sec.schedBags}b scheduled`);
+    }
+    if (snap.openOrders.length) {
+      lines.push("\nMost Urgent Customer Order:");
+      const topO = snap.openOrders[0];
+      lines.push(`• ${topO.rushOrder ? "[RUSH] " : ""}${topO.orderCode} (${topO.customer}): ${topO.productName} — ${formatBags(topO.remBags)}b left, due ${topO.dueDate}`);
+    }
+    return lines.join("\n");
+  }
+
   // Raw Material / BOM query
   if (ql.includes("raw") || ql.includes("material") || ql.includes("bom") || ql.includes("corn") || ql.includes("soya") || ql.includes("restock") || ql.includes("ingredient")) {
     if (snap.rawForecasts.length === 0) {
@@ -2802,6 +2879,14 @@ export function answerLocalAgriBotQuestion(question, payload = {}) {
     const lines = [
       `Raw Material & BOM Forecast (${urgent.length} alerts out of ${snap.rawForecasts.length} materials):`
     ];
+    const bomUsageText = (f) => {
+      const usedIn = snap.boms
+        .filter((bom) => (bom.lines || []).some((l) => l.materialId === f.material.id || String(l.materialName || "").toLowerCase() === String(f.material.name || "").toLowerCase()))
+        .slice(0, 3)
+        .map((b) => b.productName)
+        .join(", ");
+      return usedIn ? ` • UsedIn: ${usedIn}` : "";
+    };
     if (urgent.length === 0) {
       lines.push("All Macro & Micro raw materials currently have healthy stock cover above lead-time reorder thresholds.");
       const lowest = [...snap.rawForecasts]
@@ -2811,21 +2896,46 @@ export function answerLocalAgriBotQuestion(question, payload = {}) {
       if (lowest.length) {
         lines.push("\nEarliest Projected Drawdown:");
         for (const f of lowest) {
-          lines.push(`• ${f.material.name}: ${formatKg(f.material.currentStockKg)} kg (${f.projectedRunOutLabel})`);
+          lines.push(`• ${f.material.name}: ${formatKg(f.material.currentStockKg)} kg (${f.projectedRunOutLabel})${bomUsageText(f)}`);
         }
       }
     } else {
       for (const f of urgent.slice(0, 12)) {
         lines.push(
-          `• [${f.status}] ${f.material.name}: ${formatKg(f.material.currentStockKg)} kg on hand • ${f.projectedRunOutLabel} • Lead ${f.material.leadTimeDays}d • Restock ${formatKg(f.recommendedRestockKg)} kg`
+          `• [${f.status}] ${f.material.name}: ${formatKg(f.material.currentStockKg)} kg on hand • ${f.projectedRunOutLabel} • Lead ${f.material.leadTimeDays}d • Restock ${formatKg(f.recommendedRestockKg)} kg${bomUsageText(f)}`
         );
       }
     }
     return lines.join("\n");
   }
 
+  // Dispatches / Fleet / DR / Gate Holds query
+  if (ql.includes("dispatch") || ql.includes("deliver") || ql.includes("dr-") || ql.includes("truck") || ql.includes("driver") || ql.includes("weighbridge") || ql.includes("fleet")) {
+    const safeDispatches = Array.isArray(payload.dispatches) ? payload.dispatches : [];
+    const lines = [
+      `Dispatches & Gate Status (${safeDispatches.length} total logs • ${formatKg(kpis.totalDispatchedKg)} kg net delivered • ${snap.heldDispatches.length} held loads • ${snap.returnedDispatches.length} returned):`
+    ];
+    if (snap.heldDispatches.length) {
+      lines.push("\nActive Gate Holds:");
+      for (const h of snap.heldDispatches.slice(0, 6)) {
+        lines.push(`• HELD DR ${h.drReference} (${h.customer}): ${h.productName} ${formatKg(h.totalWeightKg)} kg — ${h.heldRemarks || "Pending release"}`);
+      }
+    }
+    if (safeDispatches.length) {
+      lines.push("\nRecent Dispatches:");
+      for (const d of safeDispatches.slice(0, 8)) {
+        const fleet = [d.driverName, d.truckNumber].filter(Boolean).join(" / ");
+        const fleetTag = fleet ? ` • ${fleet}` : "";
+        lines.push(`• ${d.date} | DR ${d.drReference || "N/A"} | ${d.customer}: ${d.productName} (${formatBags(d.bagsDispatched)}b, ${formatKg(d.totalWeightKg)} kg) [${d.dispatchStatus || "Delivered"}]${fleetTag}`);
+      }
+    } else {
+      lines.push("• No dispatch records found in this workspace yet.");
+    }
+    return lines.join("\n");
+  }
+
   // Customer Orders / POs query
-  if (ql.includes("order") || ql.includes("customer") || ql.includes("po-") || ql.includes("rush") || ql.includes("risk") && ql.includes("order")) {
+  if (ql.includes("order") || ql.includes("customer") || ql.includes("po-") || ql.includes("rush") || (ql.includes("risk") && ql.includes("order"))) {
     if (snap.openOrders.length === 0) {
       return `There are 0 open customer orders right now (${formatKg(kpis.totalStockKg)} kg total finished stock available).`;
     }
@@ -2924,19 +3034,22 @@ export function answerLocalAgriBotQuestion(question, payload = {}) {
       const hay = `${o.orderCode} ${o.customer} ${o.productName}`.toLowerCase();
       return tokens.some((t) => hay.includes(t));
     });
-    if (matchedSkus.length > 0 && matchedSkus.length <= 10) {
-      const lines = [`Matched SKU Telemetry (${matchedSkus.length}):`];
-      for (const s of matchedSkus) {
-        const cov = !Number.isFinite(s.daysOfCover) ? "No recent dispatch" : `${Number(s.daysOfCover).toFixed(1)}d`;
-        lines.push(`• ${s.sku.productName} [${s.sku.section}]: ${formatBags(s.availableBags)}b (${formatKg(s.availableStockKg)} kg), OpenOrd=${formatKg(s.openOrdersKg)} kg, Cover=${cov}, NetNeeded=${s.suggestedBags}b (${s.status})`);
-      }
-      if (matchedOrders.length) {
-        lines.push("\nRelated Open Orders:");
-        for (const o of matchedOrders.slice(0, 5)) {
-          lines.push(`• ${o.orderCode} (${o.customer}): ${formatBags(o.remBags)}b left, due ${o.dueDate}`);
+    if ((matchedSkus.length > 0 && matchedSkus.length <= 10) || matchedOrders.length > 0) {
+      const lines = [];
+      if (matchedSkus.length > 0 && matchedSkus.length <= 10) {
+        lines.push(`Matched SKU Telemetry (${matchedSkus.length}):`);
+        for (const s of matchedSkus) {
+          const cov = !Number.isFinite(s.daysOfCover) ? "No recent dispatch" : `${Number(s.daysOfCover).toFixed(1)}d`;
+          lines.push(`• ${s.sku.productName} [${s.sku.section}]: ${formatBags(s.availableBags)}b (${formatKg(s.availableStockKg)} kg), OpenOrd=${formatKg(s.openOrdersKg)} kg, Cover=${cov}, NetNeeded=${s.suggestedBags}b (${s.status})`);
         }
       }
-      return lines.join("\n");
+      if (matchedOrders.length) {
+        lines.push(lines.length ? "\nRelated Open Orders:" : `Matched Open Orders (${matchedOrders.length}):`);
+        for (const o of matchedOrders.slice(0, 8)) {
+          lines.push(`• ${o.orderCode} (${o.customer}): ${o.productName} — ${formatBags(o.remBags)}b left, due ${o.dueDate}`);
+        }
+      }
+      if (lines.length) return lines.join("\n");
     }
   }
 
@@ -2944,7 +3057,7 @@ export function answerLocalAgriBotQuestion(question, payload = {}) {
   const zeroSkus = snap.rankedUrgentSkus.filter((s) => Number(s.availableStockKg || 0) <= 0);
   const lowCoverSkus = snap.rankedUrgentSkus.filter((s) => Number(s.availableStockKg || 0) > 0);
   const lines = [
-    `10K Agri bot Stockout & Plant Priorities (${kpis.criticalSkuCount || 0} Critical SKUs • ${zeroSkus.length} Zero-Stock • ${formatKg(kpis.totalStockKg)} kg total avail):`
+    `10K Agri bot Stockout & Plant Priorities (${criticalSkusCount} Critical SKUs • ${zeroSkus.length} Zero-Stock • ${formatKg(kpis.totalStockKg)} kg total avail):`
   ];
   if (zeroSkus.length) {
     lines.push(`\nImmediate Zero-Stock SKUs (Showing top ${Math.min(10, zeroSkus.length)} of ${zeroSkus.length}):`);

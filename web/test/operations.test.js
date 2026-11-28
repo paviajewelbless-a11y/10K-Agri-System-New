@@ -12,6 +12,7 @@ import {
   buildLocalAgriBotInsight,
   getWorkspaceSyncErrorSummary,
   isAppCheckOrAuthError,
+  isCloudAiFallbackableError,
   readExplicitWorkspaceChoice,
   buildAiPlantContextSnapshot,
   buildBatchCreatePayload,
@@ -772,6 +773,9 @@ test("plant-scoped pending invite generator creates deterministic codes, links, 
 test("10K Agri bot telemetry context, App Check detector, structured insight, and chat Q&A cover all plant modules", () => {
   assert.equal(isAppCheckOrAuthError(new Error("[401] Firebase App Check token is invalid. (AI/fetch-error)")), true);
   assert.equal(isAppCheckOrAuthError(new Error("Network timeout")), false);
+  assert.equal(isCloudAiFallbackableError(new Error("AI/fetch-error: Failed to fetch"), false), true);
+  assert.equal(isCloudAiFallbackableError(new Error("API key expired"), true), false);
+  assert.equal(isCloudAiFallbackableError(new Error("[401] App Check token is invalid"), true), true);
 
   const skus = [
     {
@@ -814,6 +818,8 @@ test("10K Agri bot telemetry context, App Check detector, structured insight, an
       productName: "Hog Starter Crumble",
       bagsDispatched: 2,
       totalWeightKg: 50,
+      driverName: "Mario",
+      truckNumber: "XYZ-101",
       dispatchStatus: "Held",
       isHeld: true,
       heldRemarks: "Waiting weighbridge clearance"
@@ -881,9 +887,11 @@ test("10K Agri bot telemetry context, App Check detector, structured insight, an
 
   const summaries = computeSkuSummaries({ skus, batches, dispatches, orders, reprocessItems });
   const kpis = computeKpis({ summaries, orders, dispatches, batches, rawMaterials, schedules });
+  assert.equal(kpis.criticalSkus, 1);
   const fullPayload = { kpis, summaries, batches, schedules, orders, dispatches, rawMaterials, boms, reprocessItems };
 
   const snapshot = buildAiPlantContextSnapshot(fullPayload);
+  assert.match(snapshot, /CriticalSKUs=1/);
   assert.match(snapshot, /Plant Sections Overview:/);
   assert.match(snapshot, /SAN ROQUE:/);
   assert.match(snapshot, /PO-888 \| Bulacan Swine Co\./);
@@ -893,16 +901,21 @@ test("10K Agri bot telemetry context, App Check detector, structured insight, an
 
   const insight = buildLocalAgriBotInsight(fullPayload);
   assert.equal(insight.engineMode, "telemetry");
+  assert.match(insight.executiveSummary, /with 1 critical SKUs/);
   assert.ok(insight.stockoutAlerts.some((x) => x.includes("Hog Starter Crumble")));
   assert.ok(insight.orderPriorityAlerts.some((x) => x.includes("[RUSH] PO-888")));
   assert.ok(insight.recoveryWarnings.some((x) => x.includes("96.00%")));
-  assert.ok(insight.rawMaterialAlerts.some((x) => x.includes("Whole Yellow Corn")));
+  assert.ok(insight.rawMaterialAlerts.some((x) => x.includes("Whole Yellow Corn") && x.includes("Hog Starter Crumble")));
   assert.ok(insight.shiftRecommendations.length >= 1);
 
+  assert.match(answerLocalAgriBotQuestion("Which SKUs will stock out first?", fullPayload), /1 Critical SKUs/);
   assert.match(answerLocalAgriBotQuestion("Which SKUs will stock out first?", fullPayload), /Hog Starter Crumble/);
   assert.match(answerLocalAgriBotQuestion("Which customer orders are at risk?", fullPayload), /PO-888/);
+  assert.match(answerLocalAgriBotQuestion("Check dispatches and trucks", fullPayload), /DR-501/);
+  assert.match(answerLocalAgriBotQuestion("Give me today's overview", fullPayload), /Bulacan Plant Live Overview/);
+  assert.match(answerLocalAgriBotQuestion("Status for Bulacan Swine", fullPayload), /PO-888/);
   assert.match(answerLocalAgriBotQuestion("Summarize recovery losses < 98.5%", fullPayload), /96\.00%/);
-  assert.match(answerLocalAgriBotQuestion("Check raw material & BOM urgency", fullPayload), /Whole Yellow Corn/);
+  assert.match(answerLocalAgriBotQuestion("Check raw material & BOM urgency", fullPayload), /UsedIn: Hog Starter Crumble/);
   assert.match(answerLocalAgriBotQuestion("How is LA UNION QUAIL FEEDS doing?", fullPayload), /LA UNION QUAIL FEEDS Section Summary/);
 });
 

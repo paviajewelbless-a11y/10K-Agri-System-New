@@ -3746,7 +3746,14 @@ class FeedMillViewModel(
     }
 
     fun runGeminiPlantAnalysis() {
-        val state = opsState.value as? OpsUiState.Ready ?: return
+        if (_aiInsightState.value is AiInsightState.Loading) return
+        val state = opsState.value as? OpsUiState.Ready
+        if (state == null) {
+            _aiInsightState.value = AiInsightState.Error(
+                "Plant workspace data is still syncing. Please wait a moment and tap Retry Analysis."
+            )
+            return
+        }
         logBreadcrumb(
             actor = BreadcrumbActor.USER,
             category = BreadcrumbCategory.AI_OPS,
@@ -3795,10 +3802,28 @@ class FeedMillViewModel(
         }
     }
 
+    fun retryChatMessage(failedMessageId: String, prompt: String) {
+        if (_isChatSending.value) return
+        val current = _chatMessages.value
+        val idx = current.indexOfFirst { it.id == failedMessageId }
+        val filtered = if (idx >= 0) {
+            val prevUserIdx = if (idx > 0 && current[idx - 1].isUser && current[idx - 1].text == prompt) idx - 1 else -1
+            current.filterIndexed { i, _ -> i != idx && i != prevUserIdx }
+        } else {
+            current
+        }
+        _chatMessages.value = filtered
+        sendChatMessage(prompt)
+    }
+
     fun sendChatMessage(prompt: String) {
         val trimmed = prompt.trim()
         if (trimmed.isBlank() || _isChatSending.value) return
-        val state = opsState.value as? OpsUiState.Ready ?: return
+        val state = opsState.value as? OpsUiState.Ready
+        if (state == null) {
+            _snackbarMessage.value = "Syncing Bulacan Plant data — please wait a moment and try again."
+            return
+        }
 
         val userMsgId = UUID.randomUUID().toString()
         val botMsgId = UUID.randomUUID().toString()
@@ -3839,7 +3864,7 @@ class FeedMillViewModel(
                     }
                 }
                 _chatMessages.value = _chatMessages.value.map { msg ->
-                    if (msg.id == botMsgId) msg.copy(isStreaming = false) else msg
+                    if (msg.id == botMsgId) msg.copy(isStreaming = false, failedPrompt = null) else msg
                 }
                 logBreadcrumb(
                     actor = BreadcrumbActor.SYSTEM,
@@ -3855,8 +3880,9 @@ class FeedMillViewModel(
                 _chatMessages.value = _chatMessages.value.map { msg ->
                     if (msg.id == botMsgId) {
                         msg.copy(
-                            text = "10K Agri bot timed out after 60 seconds. Please try a shorter question.",
-                            isStreaming = false
+                            text = "10K Agri bot timed out after 60 seconds. Tap Retry or ask a shorter question.",
+                            isStreaming = false,
+                            failedPrompt = trimmed
                         )
                     } else msg
                 }
@@ -3877,7 +3903,8 @@ class FeedMillViewModel(
                     if (msg.id == botMsgId) {
                         msg.copy(
                             text = "Error contacting 10K Agri bot (Gemini AI): ${e.localizedMessage ?: "Please check App Check and connectivity."}",
-                            isStreaming = false
+                            isStreaming = false,
+                            failedPrompt = trimmed
                         )
                     } else msg
                 }

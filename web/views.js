@@ -1897,7 +1897,10 @@ export function renderAiOpsTab(state, summaries, kpis, connConfig = {}) {
       <div class="ai-section-box critical">
         <div class="ai-section-title" style="color:var(--critical);">10K Agri bot Connection Error</div>
         <div style="font-size:13px; color:#6b1f18; line-height:1.45;">${escapeHtml(aiError)}</div>
-        <div style="font-size:11px; color:var(--muted);">Use <strong>Connect Cloud AI</strong> to add a Web App Check token or Gemini API key, or click <strong>Analyze</strong> to retry.</div>
+        <div style="font-size:11px; color:var(--muted);">Use <strong>Connect Cloud AI</strong> to verify or clear your key, or retry below.</div>
+        <div>
+          <button id="ai-retry-analyze-btn" type="button" class="btn btn-sm">Retry Analysis</button>
+        </div>
       </div>
     `;
   } else if (insight) {
@@ -1961,7 +1964,7 @@ export function renderAiOpsTab(state, summaries, kpis, connConfig = {}) {
           <div>
             <h3>10K Agri bot Intelligence</h3>
             <div style="font-size:12px; color:var(--muted); display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:2px;">
-              <span>All Plants &amp; BOM Planner</span>
+              <span>All 4 Bulacan Plants &amp; BOM Planner</span>
               <span class="pill ${modeClass} ai-mode-badge">${escapeHtml(modeLabel)}</span>
             </div>
           </div>
@@ -2011,13 +2014,17 @@ export function renderAiOpsTab(state, summaries, kpis, connConfig = {}) {
                     (m) => `
                     <div class="ai-msg-wrap ${m.isUser ? "user" : "assistant"}">
                       <div class="ai-msg-meta">${m.isUser ? "You" : "10K Agri bot"}</div>
-                      <div class="ai-bubble ${m.isUser ? "user" : "assistant"}">${
+                      <div class="ai-bubble ${m.isUser ? "user" : m.failedPrompt ? "assistant error" : "assistant"}">${
                         m.text
                           ? escapeHtml(m.text)
                           : m.isStreaming
                           ? "Thinking with live Bulacan Plant context..."
                           : ""
-                      }${m.isStreaming && m.text ? " ▌" : ""}</div>
+                      }${m.isStreaming && m.text ? " ▌" : ""}${
+                        !m.isUser && m.failedPrompt
+                          ? `<div style="margin-top:8px;"><button type="button" class="btn btn-sm" data-ai-retry-id="${escapeHtml(m.id)}" data-ai-retry-prompt="${escapeHtml(m.failedPrompt)}" ${isSending ? "disabled" : ""}>Retry</button></div>`
+                          : ""
+                      }</div>
                     </div>`
                   )
                   .join("")
@@ -2026,7 +2033,7 @@ export function renderAiOpsTab(state, summaries, kpis, connConfig = {}) {
         </div>
 
         <form id="ai-chat-form" class="ai-chat-input-row">
-          <input id="ai-chat-input" type="text" placeholder="Ask 10K Agri bot about stockouts, open POs, BOM raw materials, or shift plan..." value="${escapeHtml(aiState.draftPrompt || "")}" ${isSending ? "disabled" : ""} />
+          <input id="ai-chat-input" type="text" placeholder="Ask 10K Agri bot about stockouts, open POs, dispatches, BOM raw materials, or shift plan..." value="${escapeHtml(aiState.draftPrompt || "")}" ${isSending ? "disabled" : ""} />
           <button id="ai-chat-send-btn" type="submit" class="btn btn-primary btn-sm" ${isSending ? "disabled" : ""}>${isSending ? "Sending..." : "Send"}</button>
         </form>
       </div>

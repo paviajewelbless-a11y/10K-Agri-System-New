@@ -43,6 +43,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -50,8 +53,10 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -94,16 +99,23 @@ fun AiOpsScreen(
     isChatSending: Boolean,
     onRunPlantAnalysis: () -> Unit,
     onSendChatMessage: (String) -> Unit,
+    onRetryChatMessage: (String, String) -> Unit = { _, prompt -> onSendChatMessage(prompt) },
     onClearChat: () -> Unit
 ) {
     var inputPrompt by remember { mutableStateOf("") }
+    var compactSubTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Chat, 1 = Plant Intelligence
     val listState = rememberLazyListState()
     val isDesktop = LocalIsDesktopLayout.current
 
-    LaunchedEffect(chatMessages.size) {
-        if (chatMessages.isNotEmpty()) {
-            val targetIdx = if (isDesktop) chatMessages.lastIndex else chatMessages.lastIndex + 1
-            listState.animateScrollToItem(targetIdx.coerceAtLeast(0))
+    LaunchedEffect(
+        chatMessages.size,
+        chatMessages.lastOrNull()?.text?.length ?: 0,
+        isChatSending,
+        compactSubTab,
+        isDesktop
+    ) {
+        if (chatMessages.isNotEmpty() && (isDesktop || compactSubTab == 0)) {
+            listState.animateScrollToItem(chatMessages.lastIndex.coerceAtLeast(0))
         }
     }
 
@@ -164,7 +176,12 @@ fun AiOpsScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(chatMessages, key = { it.id }) { msg ->
-                        ChatBubbleRow(msg = msg, maxWidthDp = 520)
+                        ChatBubbleRow(
+                            msg = msg,
+                            maxWidthDp = 520,
+                            isChatSending = isChatSending,
+                            onRetry = { prompt -> onRetryChatMessage(msg.id, prompt) }
+                        )
                     }
                 }
 
@@ -179,25 +196,36 @@ fun AiOpsScreen(
         }
     } else {
         Column(modifier = Modifier.fillMaxSize()) {
-            LazyColumn(
-                state = listState,
+            SingleChoiceSegmentedButtonRow(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
-                item {
-                    PlantIntelligenceCard(
-                        kpis = kpis,
-                        urgentRawAlertsCount = urgentRawAlertsCount,
-                        activeReprocessCount = activeReprocessCount,
-                        insightState = insightState,
-                        onRunPlantAnalysis = onRunPlantAnalysis
-                    )
+                SegmentedButton(
+                    selected = compactSubTab == 0,
+                    onClick = { compactSubTab = 0 },
+                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                    modifier = Modifier.testTag("agri_bot_tab_chat")
+                ) {
+                    Text("10K Agri bot Chat")
                 }
+                SegmentedButton(
+                    selected = compactSubTab == 1,
+                    onClick = { compactSubTab = 1 },
+                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                    modifier = Modifier.testTag("agri_bot_tab_intelligence")
+                ) {
+                    Text("Plant Intelligence")
+                }
+            }
 
-                item {
+            if (compactSubTab == 0) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     ChatHeaderAndQuickPrompts(
                         hasMessages = chatMessages.isNotEmpty(),
                         isChatSending = isChatSending,
@@ -206,18 +234,49 @@ fun AiOpsScreen(
                     )
                 }
 
-                items(chatMessages, key = { it.id }) { msg ->
-                    ChatBubbleRow(msg = msg, maxWidthDp = 320)
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(chatMessages, key = { it.id }) { msg ->
+                        ChatBubbleRow(
+                            msg = msg,
+                            maxWidthDp = 320,
+                            isChatSending = isChatSending,
+                            onRetry = { prompt -> onRetryChatMessage(msg.id, prompt) }
+                        )
+                    }
+                }
+
+                ChatInputBar(
+                    inputPrompt = inputPrompt,
+                    onInputChange = { inputPrompt = it },
+                    isChatSending = isChatSending,
+                    isDesktop = false,
+                    onSend = sendPromptAction
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    PlantIntelligenceCard(
+                        kpis = kpis,
+                        urgentRawAlertsCount = urgentRawAlertsCount,
+                        activeReprocessCount = activeReprocessCount,
+                        insightState = insightState,
+                        onRunPlantAnalysis = onRunPlantAnalysis
+                    )
                 }
             }
-
-            ChatInputBar(
-                inputPrompt = inputPrompt,
-                onInputChange = { inputPrompt = it },
-                isChatSending = isChatSending,
-                isDesktop = false,
-                onSend = sendPromptAction
-            )
         }
     }
 }
@@ -502,15 +561,28 @@ private fun ChatHeaderAndQuickPrompts(
 @Composable
 private fun ChatBubbleRow(
     msg: ChatMessage,
-    maxWidthDp: Int
+    maxWidthDp: Int,
+    isChatSending: Boolean = false,
+    onRetry: (String) -> Unit = {}
 ) {
+    val isError = !msg.isUser && msg.failedPrompt != null
+    val bubbleBg = when {
+        msg.isUser -> ForestEmerald
+        isError -> MaterialTheme.colorScheme.errorContainer
+        else -> MaterialTheme.colorScheme.surfaceVariant
+    }
+    val bubbleFg = when {
+        msg.isUser -> Color.White
+        isError -> MaterialTheme.colorScheme.onErrorContainer
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (msg.isUser) Arrangement.End else Arrangement.Start
     ) {
         Surface(
-            color = if (msg.isUser) ForestEmerald else MaterialTheme.colorScheme.surfaceVariant,
-            contentColor = if (msg.isUser) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = bubbleBg,
+            contentColor = bubbleFg,
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier.widthIn(max = maxWidthDp.dp)
         ) {
@@ -524,6 +596,21 @@ private fun ChatBubbleRow(
                     text = msg.text.ifBlank { if (msg.isStreaming) "Analyzing live plant telemetry..." else "" },
                     style = MaterialTheme.typography.bodyMedium
                 )
+                if (isError && msg.failedPrompt != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { onRetry(msg.failedPrompt) },
+                        enabled = !isChatSending,
+                        modifier = Modifier
+                            .desktopPointerHand()
+                            .testTag("retry_chat_button"),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Retry")
+                    }
+                }
             }
         }
     }

@@ -92,6 +92,7 @@ import {
   generatePendingInvitePass,
   getWorkspaceSyncErrorSummary,
   isAppCheckOrAuthError,
+  isCloudAiFallbackableError,
   makeDocId,
   missingCatalogEntities,
   normalizePlantSectionTarget,
@@ -693,6 +694,7 @@ async function getAiInsightModel() {
     const { getGenerativeModel, aiBackend, aiInsightSchema } = await ensureAiRuntime();
     aiInsightModel = getGenerativeModel(aiBackend, {
       model: "gemini-3.8-flash",
+      systemInstruction: AGRI_BOT_SYSTEM_PROMPT,
       generationConfig: {
         responseMimeType: "application/json",
         responseSchema: aiInsightSchema
@@ -714,25 +716,51 @@ async function getAiChatModel() {
 }
 
 async function callUserKeyGemini({ apiKey, contents, systemInstruction = "", jsonMode = false }) {
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
-  const body = {
-    contents,
-    ...(systemInstruction ? { systemInstruction: { parts: [{ text: systemInstruction }] } } : {}),
-    ...(jsonMode ? { generationConfig: { responseMimeType: "application/json" } } : {})
-  };
-  const res = await fetch(endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body)
-  });
-  const payload = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const msg = payload?.error?.message || `Gemini API returned HTTP ${res.status}`;
-    throw new Error(msg);
+  const modelsToTry = ["gemini-3.8-flash", "gemini-2.5-flash"];
+  let lastError = null;
+  for (const modelName of modelsToTry) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 45000);
+    try {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const body = {
+        contents,
+        ...(systemInstruction ? { systemInstruction: { parts: [{ text: systemInstruction }] } } : {}),
+        ...(jsonMode ? { generationConfig: { responseMimeType: "application/json" } } : {})
+      };
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: controller.signal
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = payload?.error?.message || `Gemini API returned HTTP ${res.status}`;
+        const err = new Error(msg);
+        err.status = res.status;
+        if (res.status === 404 && modelName !== modelsToTry[modelsToTry.length - 1]) {
+          lastError = err;
+          continue;
+        }
+        throw err;
+      }
+      const text = payload?.candidates?.[0]?.content?.parts?.map((p) => p?.text || "").join("") || "";
+      if (!text.trim()) throw new Error("Gemini returned an empty response.");
+      return text;
+    } catch (err) {
+      if (err?.name === "AbortError") {
+        throw new Error("Gemini request timed out after 45 seconds.");
+      }
+      lastError = err;
+      if (err?.status !== 404 || modelName === modelsToTry[modelsToTry.length - 1]) {
+        throw err;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
   }
-  const text = payload?.candidates?.[0]?.content?.parts?.map((p) => p?.text || "").join("") || "";
-  if (!text.trim()) throw new Error("Gemini returned an empty response.");
-  return text;
+  throw lastError || new Error("Gemini request failed.");
 }
 
 function buildCurrentAiContext() {
@@ -845,23 +873,25 @@ async function runAiPlantAnalysis() {
     });
   } catch (err) {
     const msg = err?.message || "10K Agri bot analysis failed.";
-    if (isAppCheckOrAuthError(err)) {
+    if (isCloudAiFallbackableError(err, Boolean(connCfg.geminiApiKey))) {
       const localInsight = buildLocalAgriBotInsight(fullPayload);
+      const reasonPrefix = isAppCheckOrAuthError(err)
+        ? `Cloud Gemini on Web returned App Check attestation error (${msg}).`
+        : `Cloud Gemini on Web is currently unavailable (${msg}).`;
       state.aiOps = {
         ...state.aiOps,
         analyzing: false,
         error: "",
         engineMode: "telemetry",
         cloudNotice:
-          `Cloud Gemini on Web returned App Check attestation error (${msg}). ` +
-          `Running 10K Agri bot Live Telemetry Diagnostics directly from your synced Firestore workspace. ` +
-          `Click "Connect Cloud AI" to add a Web App Check token/site key or AI Studio API key.`,
+          `${reasonPrefix} Running 10K Agri bot Live Telemetry Diagnostics directly from your synced Firestore workspace. ` +
+          `Click "Connect Cloud AI" to add an AI Studio API key or Web App Check token.`,
         insight: localInsight
       };
       logBreadcrumb({
         category: "AI Ops",
         action: "10K Agri bot Live Telemetry Analysis",
-        details: "Web App Check unavailable; computed live Firestore telemetry diagnostics",
+        details: "Web Cloud AI unavailable; computed live Firestore telemetry diagnostics",
         screenTab: "10K Agri bot",
         entityRef: "10K Agri bot Analysis",
         severity: "Warning"
@@ -885,12 +915,31 @@ async function runAiPlantAnalysis() {
   render();
 }
 
+function retryAiChatMessage(failedMsgId, prompt) {
+  if (state.aiOps.chatSending || !prompt) return;
+  const msgs = Array.isArray(state.aiOps.messages) ? state.aiOps.messages : [];
+  const idx = msgs.findIndex((m) => m.id === failedMsgId);
+  if (idx >= 0) {
+    const prevUserIdx = idx > 0 && msgs[idx - 1].isUser && msgs[idx - 1].text === prompt ? idx - 1 : -1;
+    state.aiOps.messages = msgs.filter((_, i) => i !== idx && i !== prevUserIdx);
+  }
+  sendAiChatMessage(prompt);
+}
+
 async function sendAiChatMessage(rawPrompt) {
   const trimmed = String(rawPrompt || "").trim();
   if (!trimmed || state.aiOps.chatSending || !state.user) return;
   const userMsgId = makeDocId("msg_u");
   const botMsgId = makeDocId("msg_a");
   const connCfg = readWebAiConnectionConfig();
+
+  const priorCleanTurns = (Array.isArray(state.aiOps.messages) ? state.aiOps.messages : [])
+    .filter((m) => m.text && !m.failedPrompt && !m.isStreaming && !m.text.startsWith("Error contacting "))
+    .slice(-8)
+    .map((m) => ({
+      role: m.isUser ? "user" : "model",
+      parts: [{ text: m.text }]
+    }));
 
   state.aiOps = {
     ...state.aiOps,
@@ -914,6 +963,7 @@ async function sendAiChatMessage(rawPrompt) {
   });
 
   const { fullPayload, contextText } = buildCurrentAiContext();
+  const fullPromptWithSnapshot = `[LIVE BULACAN PLANT TELEMETRY SNAPSHOT]\n${contextText}\n\n[OPERATOR QUESTION]\n${trimmed}`;
 
   try {
     let accumulated = "";
@@ -921,30 +971,20 @@ async function sendAiChatMessage(rawPrompt) {
 
     if (connCfg.geminiApiKey) {
       usedMode = "gemini_key";
-      const priorTurns = state.aiOps.messages
-        .filter((m) => m.id !== userMsgId && m.id !== botMsgId && m.text && !m.text.startsWith("Error "))
-        .slice(-8)
-        .map((m) => ({
-          role: m.isUser ? "user" : "model",
-          parts: [{ text: m.text }]
-        }));
-      priorTurns.push({
-        role: "user",
-        parts: [{ text: `[LIVE BULACAN PLANT TELEMETRY SNAPSHOT]\n${contextText}\n\n[OPERATOR QUESTION]\n${trimmed}` }]
-      });
+      const contents = [
+        ...priorCleanTurns,
+        { role: "user", parts: [{ text: fullPromptWithSnapshot }] }
+      ];
       accumulated = await callUserKeyGemini({
         apiKey: connCfg.geminiApiKey,
-        contents: priorTurns,
+        contents,
         systemInstruction: AGRI_BOT_SYSTEM_PROMPT,
         jsonMode: false
       });
     } else {
-      if (!activeAiChat) {
-        const chatModel = await getAiChatModel();
-        activeAiChat = chatModel.startChat();
-      }
-      const fullPrompt = `[LIVE BULACAN PLANT TELEMETRY SNAPSHOT]\n${contextText}\n\n[OPERATOR QUESTION]\n${trimmed}`;
-      const streamResult = await activeAiChat.sendMessageStream(fullPrompt);
+      const chatModel = await getAiChatModel();
+      activeAiChat = chatModel.startChat({ history: priorCleanTurns });
+      const streamResult = await activeAiChat.sendMessageStream(fullPromptWithSnapshot);
       for await (const chunk of streamResult.stream) {
         const piece = chunk?.text?.() || "";
         if (piece) {
@@ -977,7 +1017,7 @@ async function sendAiChatMessage(rawPrompt) {
       engineMode: usedMode,
       cloudNotice: "",
       messages: state.aiOps.messages.map((m) =>
-        m.id === botMsgId ? { ...m, text: accumulated, isStreaming: false } : m
+        m.id === botMsgId ? { ...m, text: accumulated, isStreaming: false, failedPrompt: "" } : m
       )
     };
     logBreadcrumb({
@@ -990,17 +1030,19 @@ async function sendAiChatMessage(rawPrompt) {
     });
   } catch (err) {
     const errText = err?.message || "Failed to contact 10K Agri bot.";
-    if (isAppCheckOrAuthError(err)) {
+    if (isCloudAiFallbackableError(err, Boolean(connCfg.geminiApiKey))) {
       const localReply = answerLocalAgriBotQuestion(trimmed, fullPayload);
+      const reasonPrefix = isAppCheckOrAuthError(err)
+        ? `Cloud Gemini on Web returned App Check attestation error (${errText}).`
+        : `Cloud Gemini on Web is currently unavailable (${errText}).`;
       state.aiOps = {
         ...state.aiOps,
         engineMode: "telemetry",
         cloudNotice:
-          `Cloud Gemini on Web returned App Check attestation error (${errText}). ` +
-          `10K Agri bot answered using Live Telemetry Diagnostics from your synced Firestore workspace. ` +
+          `${reasonPrefix} 10K Agri bot answered using Live Telemetry Diagnostics from your synced Firestore workspace. ` +
           `Click "Connect Cloud AI" to enable Cloud Gemini on Web.`,
         messages: state.aiOps.messages.map((m) =>
-          m.id === botMsgId ? { ...m, text: localReply, isStreaming: false } : m
+          m.id === botMsgId ? { ...m, text: localReply, isStreaming: false, failedPrompt: "" } : m
         )
       };
       logBreadcrumb({
@@ -1014,7 +1056,12 @@ async function sendAiChatMessage(rawPrompt) {
     } else {
       state.aiOps.messages = state.aiOps.messages.map((m) =>
         m.id === botMsgId
-          ? { ...m, text: `Error contacting 10K Agri bot (Gemini AI): ${errText}`, isStreaming: false }
+          ? {
+              ...m,
+              text: `Error contacting 10K Agri bot (Gemini AI): ${errText}`,
+              isStreaming: false,
+              failedPrompt: trimmed
+            }
           : m
       );
       logBreadcrumb({
@@ -1118,6 +1165,17 @@ function subscribeWorkspace(ownerId, { persistChoice = false } = {}) {
   state.workspaceSync.membershipError = "";
   state.workspaceSync.collectionErrors = {};
   activeAiChat = null;
+  state.aiOps = {
+    analyzing: false,
+    error: "",
+    cloudNotice: "",
+    engineMode: "auto",
+    showConnectPanel: false,
+    insight: null,
+    messages: [],
+    chatSending: false,
+    draftPrompt: ""
+  };
   if (persistChoice && state.user) {
     state.hadSavedWorkspaceChoice = true;
     writeExplicitWorkspaceForUser(state.user.uid, ownerId);
@@ -3212,6 +3270,11 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
     aiAnalyzeBtn.onclick = () => runAiPlantAnalysis();
   }
 
+  const aiRetryAnalyzeBtn = document.getElementById("ai-retry-analyze-btn");
+  if (aiRetryAnalyzeBtn) {
+    aiRetryAnalyzeBtn.onclick = () => runAiPlantAnalysis();
+  }
+
   const aiClearBtn = document.getElementById("ai-clear-chat-btn");
   if (aiClearBtn) {
     aiClearBtn.onclick = () => resetAiChat();
@@ -3251,6 +3314,10 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
 
   viewRoot.querySelectorAll("[data-ai-quick-prompt]").forEach((btn) => {
     btn.onclick = () => sendAiChatMessage(btn.dataset.aiQuickPrompt);
+  });
+
+  viewRoot.querySelectorAll("[data-ai-retry-prompt]").forEach((btn) => {
+    btn.onclick = () => retryAiChatMessage(btn.dataset.aiRetryId || "", btn.dataset.aiRetryPrompt || "");
   });
 
   const aiInputEl = document.getElementById("ai-chat-input");

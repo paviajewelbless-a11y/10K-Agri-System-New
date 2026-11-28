@@ -20,7 +20,6 @@ import com.example.model.ScheduleStatus
 import com.example.model.SkuInventorySummary
 import com.example.model.StockHealthStatus
 import com.google.firebase.Firebase
-import com.google.firebase.ai.Chat
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.content
@@ -66,9 +65,25 @@ class GeminiOpsRepository {
         optionalProperties = listOf("orderPriorityAlerts", "rawMaterialAlerts")
     )
 
+    private val agriBotSystemInstruction = """
+        You are 10K Agri bot, the Senior FeedMill Production, Inventory & Dispatch Strategist for 10K Agri Feeds – Bulacan Plant.
+        You oversee all 4 plant sections (SAN ROQUE, PANDACAQUI, LA UNION QUAIL FEEDS, SELECTA) and all milling lines
+        (MIXING/CONVEYOR, GRINDING /MIXING, GRINDING/BLOWER FAN, GRINDING/BLOWER FAN/HAMMERMILL).
+
+        Intelligence & Response Standards:
+        1. Lead immediately with a clear, decisive verdict or direct answer, then list concise quantitative bullets.
+        2. Cross-correlate finished SKU stock, open/rush customer POs & due dates, active milling schedules, BOM raw material cover, recovery variance (<98.5%), gate holds/returns, and reprocess backlog.
+        3. Always cite exact metrics from the live snapshot: product names, plant sections, kg, bags, %, PO codes, DR references, and dates.
+        4. When planning shifts, specify exact target bags per SKU, plant section, milling line, and any raw material prerequisite risk.
+        5. Never invent SKUs, POs, batches, or numbers not present in the snapshot. If a section has zero issues, state that clearly.
+    """.trimIndent()
+
     private val insightModel by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-3.8-flash",
+            systemInstruction = content {
+                text(agriBotSystemInstruction)
+            },
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = insightSchema
@@ -80,28 +95,15 @@ class GeminiOpsRepository {
         Firebase.ai.generativeModel(
             modelName = "gemini-3.8-flash",
             systemInstruction = content {
-                text(
-                    """
-                    You are 10K Agri bot, the Senior FeedMill Production, Inventory & Dispatch Strategist for 10K Agri Feeds – Bulacan Plant.
-                    You oversee all 4 plant sections (SAN ROQUE, PANDACAQUI, LA UNION QUAIL FEEDS, SELECTA) and all milling lines
-                    (MIXING/CONVEYOR, GRINDING /MIXING, GRINDING/BLOWER FAN, GRINDING/BLOWER FAN/HAMMERMILL).
-
-                    Intelligence & Response Standards:
-                    1. Lead immediately with a clear, decisive verdict or direct answer, then list concise quantitative bullets.
-                    2. Cross-correlate finished SKU stock, open/rush customer POs & due dates, active milling schedules, BOM raw material cover, recovery variance (<98.5%), gate holds/returns, and reprocess backlog.
-                    3. Always cite exact metrics from the live snapshot: product names, plant sections, kg, bags, %, PO codes, DR references, and dates.
-                    4. When planning shifts, specify exact target bags per SKU, plant section, milling line, and any raw material prerequisite risk.
-                    5. Never invent SKUs, POs, batches, or numbers not present in the snapshot. If a section has zero issues, state that clearly.
-                    """.trimIndent()
-                )
+                text(agriBotSystemInstruction)
             }
         )
     }
 
-    private var activeChat: Chat? = null
+    private val conversationHistory = mutableListOf<Pair<String, String>>()
 
     fun resetChat() {
-        activeChat = null
+        conversationHistory.clear()
     }
 
     suspend fun analyzePlantOperations(
@@ -135,9 +137,17 @@ class GeminiOpsRepository {
             val response = withTimeout(60_000L) {
                 insightModel.generateContent(prompt)
             }
-            val rawJson = response.text
+            val rawText = response.text?.trim()
                 ?: return Result.failure(IllegalStateException("10K Agri bot received an empty response from Gemini."))
-            val json = JSONObject(rawJson)
+            val cleanJson = rawText
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+            if (cleanJson.isBlank()) {
+                return Result.failure(IllegalStateException("10K Agri bot received an empty JSON payload from Gemini."))
+            }
+            val json = JSONObject(cleanJson)
 
             fun readStringList(key: String): List<String> {
                 val arr = json.optJSONArray(key) ?: return emptyList()
@@ -148,7 +158,7 @@ class GeminiOpsRepository {
 
             Result.success(
                 AiPlantInsight(
-                    executiveSummary = json.optString("executiveSummary", "Analysis complete."),
+                    executiveSummary = json.optString("executiveSummary", "Analysis complete.").ifBlank { "Analysis complete." },
                     stockoutAlerts = readStringList("stockoutAlerts"),
                     orderPriorityAlerts = readStringList("orderPriorityAlerts"),
                     recoveryWarnings = readStringList("recoveryWarnings"),
@@ -179,7 +189,6 @@ class GeminiOpsRepository {
         boms: List<FeedBomEntity> = emptyList(),
         reprocessItems: List<ReprocessItem> = emptyList()
     ): Flow<String> = flow {
-        val chat = activeChat ?: chatModel.startChat().also { activeChat = it }
         val snapshot = buildPlantContextSnapshot(
             kpis = kpis,
             summaries = summaries,
@@ -191,7 +200,7 @@ class GeminiOpsRepository {
             boms = boms,
             reprocessItems = reprocessItems
         )
-        val prompt = """
+        val promptWithSnapshot = """
             [LIVE BULACAN PLANT TELEMETRY SNAPSHOT]
             $snapshot
 
@@ -199,9 +208,18 @@ class GeminiOpsRepository {
             $userMessage
         """.trimIndent()
 
+        // Keep only the last 8 completed Q&A turns (without old snapshots) so multi-turn chats stay fast and clean.
+        val contents = buildList<com.google.firebase.ai.type.Content> {
+            conversationHistory.takeLast(8).forEach { (pastUser, pastModel) ->
+                add(content(role = "user") { text(pastUser) })
+                add(content(role = "model") { text(pastModel) })
+            }
+            add(content(role = "user") { text(promptWithSnapshot) })
+        }
+
         val accumulated = StringBuilder()
         withTimeout(60_000L) {
-            chat.sendMessageStream(prompt).collect { chunk ->
+            chatModel.generateContentStream(contents).collect { chunk ->
                 val piece = chunk.text.orEmpty()
                 if (piece.isNotEmpty()) {
                     accumulated.append(piece)
@@ -209,8 +227,13 @@ class GeminiOpsRepository {
                 }
             }
         }
-        if (accumulated.isBlank()) {
+        val finalAnswer = accumulated.toString().trim()
+        if (finalAnswer.isBlank()) {
             throw IllegalStateException("10K Agri bot received an empty response from Gemini.")
+        }
+        conversationHistory.add(userMessage to finalAnswer)
+        if (conversationHistory.size > 8) {
+            conversationHistory.removeAt(0)
         }
     }
 

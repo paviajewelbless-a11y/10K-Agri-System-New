@@ -1162,6 +1162,12 @@ th {
   border-bottom-left-radius: 4px;
 }
 
+.ai-bubble.error {
+  background: #fef1f0;
+  border-color: #f7c3be;
+  color: #6b1f18;
+}
+
 .ai-notice-box {
   border-radius: 12px;
   padding: 10px 12px;

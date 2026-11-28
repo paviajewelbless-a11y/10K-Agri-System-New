@@ -490,7 +490,8 @@ data class ChatMessage(
     val id: String,
     val isUser: Boolean,
     val text: String,
-    val isStreaming: Boolean = false
+    val isStreaming: Boolean = false,
+    val failedPrompt: String? = null
 )
 
 data class DailySkuLogRow(
